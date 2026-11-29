@@ -3,8 +3,63 @@
 import sqlite3
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
+import pytest
+
+from agentguard.storage.db import StateDB
 from agentguard.storage.migrations import Migration, MigrationEngine
+from agentguard.work.models import CreateWork
+from agentguard.work.service import WorkService
+
+
+@pytest.mark.parametrize("already_advanced", [False, True])
+def test_resource_v10_keeps_history_and_can_reopen_work(tmp_path, already_advanced):
+    path = tmp_path / "state.db"
+    engine = MigrationEngine(path)
+    original = (10, "Workspace storage resource authority", "legacy", "7e3bde4a3a0aefbc", 3)
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name, applied_at, checksum, duration_ms)")
+        assert not engine.migrate(conn, target=9)["errors"]
+        conn.execute("INSERT INTO schema_migrations VALUES (?,?,?,?,?)", original)
+        conn.commit()
+        if already_advanced:
+            # Reproduce an older upgrader that skipped Work's v10 SQL.
+            for migration in engine.pending(conn):
+                engine._execute_script(conn, migration.forward_sql)
+                conn.execute("INSERT INTO schema_migrations(version) VALUES (?)", (migration.version,))
+            conn.commit()
+
+    db = StateDB(path)
+    try:
+        db.connect()
+        service = WorkService(db)
+        created = service.create(CreateWork(request_id=uuid4(), title="Upgrade", owner="Local", requirement="Original text"))
+        db.close()
+        db.connect()
+        assert service.get(created["work_id"])["requirement"] == "Original text"
+        assert db._conn.execute("SELECT * FROM schema_migrations WHERE version=10").fetchone() == original
+        assert db._conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert engine.rollback(db._conn, 9)["errors"]
+        assert service.get(created["work_id"])["title"] == "Upgrade"
+    finally:
+        db.close()
+
+
+def test_resource_v10_partial_work_schema_stops_without_overwriting(tmp_path):
+    engine = MigrationEngine(tmp_path / "state.db")
+    with sqlite3.connect(engine.db_path) as conn:
+        conn.execute("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name, applied_at, checksum, duration_ms)")
+        assert not engine.migrate(conn, target=9)["errors"]
+        conn.execute("INSERT INTO schema_migrations(version,name,checksum) VALUES (10,?,?)",
+                     ("Workspace storage resource authority", "7e3bde4a3a0aefbc"))
+        conn.execute("CREATE TABLE work_tasks(existing_data)")
+        conn.execute("INSERT INTO work_tasks VALUES ('keep')")
+        conn.commit()
+        assert engine.migrate(conn)["errors"]
+        assert conn.execute("SELECT existing_data FROM work_tasks").fetchall() == [("keep",)]
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name IN ('works','schema_resource_v10_work_bridge')").fetchone()
+        assert engine.current_version(conn) == 10
 
 
 class TestMigrations:

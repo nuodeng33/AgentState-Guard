@@ -1,5 +1,22 @@
 # R4-P7 Recovery Trust Boundary Handoff
 
+### 2026-11-29 Windows profile upgrade
+
+A historical Windows profile used migration 10 for workspace storage resource
+authority. The November Work build could advance its version to 20 while leaving
+the Work tables missing. The compatibility step recognizes that build's recorded
+name and checksum, creates the Work foundation in a transaction, and retains the
+original migration record. It also handles profiles already advanced by the old
+upgrader. Conflicting partial schemas abort the transaction.
+
+On a SQLite backup of an affected Windows profile, the repair preserved rows
+from all 23 original tables and passed integrity and foreign-key checks. A new
+Work and its requirement could be reopened on a fresh connection. The installed
+November Core also passed the search → submission → review with historical v1
+→ save → reopen path in a real browser using a separate fixture. Native UIA
+read the installed WebView. Its action adapter reported no delivery for the
+search control. The six original profile files were restored byte for byte.
+
 ### 2026-11-19 Desktop workbench
 
 The desktop workbench shows the current requirement beside an excerpt from the latest artifact. In the installed Windows build of `3a5f814`, the podcast fixture opened the artifact's original requirement v1 while the work had already moved to v2. The native readback confirmed return to the same artifact card. [Windows build](https://github.com/nuodeng33/AgentState-Guard/actions/runs/44345540970)

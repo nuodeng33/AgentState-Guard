@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+_RESOURCE_V10 = ("Workspace storage resource authority", "7e3bde4a3a0aefbc")
+
 
 def _iter_statements(script: str) -> Iterator[str]:
     """Yield complete SQLite statements without splitting quoted SQL text."""
@@ -709,12 +711,46 @@ class MigrationEngine:
         for statement in _iter_statements(script):
             conn.execute(statement)
 
+    def _resource_v10(self, conn: sqlite3.Connection) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version=10 AND name=? AND checksum=?",
+            _RESOURCE_V10,
+        ).fetchone() is not None
+
+    def _bridge_resource_v10(self, conn: sqlite3.Connection) -> bool:
+        # This historical build used v10 for resource authority. Keep its
+        # original history row and record the additional Work DDL separately.
+        marker = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_resource_v10_work_bridge'"
+        if not self._resource_v10(conn) or conn.execute(marker).fetchone():
+            return False
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if conn.execute(marker).fetchone():
+                conn.rollback()
+                return False
+            self._execute_script(conn, self._migrations[10].forward_sql)
+            conn.execute("CREATE TABLE schema_resource_v10_work_bridge (applied_at TEXT NOT NULL)")
+            conn.execute("INSERT INTO schema_resource_v10_work_bridge VALUES (?)", (datetime.now(UTC).isoformat(),))
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+
     def migrate(
         self, conn: sqlite3.Connection, target: int | None = None
     ) -> dict[str, Any]:
         """Run pending migrations up to target (or all)."""
         current = self.current_version(conn)
         results = {"applied": [], "errors": [], "rolled_back": []}
+
+        if current >= 10 and (target is None or target >= 10):
+            try:
+                if self._bridge_resource_v10(conn):
+                    results["applied"].append("Resource-authority v10: add Work schema")
+            except sqlite3.Error as exc:
+                results["errors"].append(f"Resource-authority v10 Work schema: {exc}")
+                return results
 
         pending = [
             m
@@ -766,6 +802,10 @@ class MigrationEngine:
         """Roll back migrations down to target_version."""
         current = self.current_version(conn)
         results = {"rolled_back": [], "errors": []}
+
+        if target_version < 10 <= current and self._resource_v10(conn):
+            results["errors"].append("Rollback across the resource-authority v10 lineage requires its original backup")
+            return results
 
         to_rollback = sorted(
             [
