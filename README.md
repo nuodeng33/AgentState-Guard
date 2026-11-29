@@ -14,7 +14,9 @@ Local-first environment state guard for AI development environments.
 
 在工作内启用「资料共享」后，桌面 Core 用随包的 BGE 中文模型在本机检索相关版本，再把选中的片段与进度放入该次运行的输入快照。返工输出可保存为原成果的新版本。负责人验收时，Core 检查同一份提交的最新复核是否通过。
 
-当前源码分支为 `fix/windows-native-install`。[运行与开发说明](docs/DEVELOPMENT.md) · [版本记录](docs/CHANGELOG.md) · [Windows 构建与 MSI](https://github.com/nuodeng33/AgentState-Guard/actions/workflows/desktop-windows.yml?query=branch%3Afix%2Fwindows-native-install)
+Windows x64 安装包对应提交 `d434534`。下载 ZIP 并解压，运行其中的 MSI。[下载安装包](https://github.com/nuodeng33/AgentState-Guard/actions/runs/46265421809/artifacts/15312865003) · [构建与安装检查](https://github.com/nuodeng33/AgentState-Guard/actions/runs/46265421809)
+
+云端开发请检出 `fix/windows-native-install`。[运行与开发说明](docs/DEVELOPMENT.md) · [版本记录](docs/CHANGELOG.md)
 
 ## Development update · 2026-10-15
 

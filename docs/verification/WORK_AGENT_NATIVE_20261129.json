@@ -1,6 +1,25 @@
 {
   "date": "2026-11-29",
-  "test_target": "Windows product Core from the development checkout, using isolated SQLite databases and workspace directories",
+  "test_target": "Windows Work and execution verification with isolated databases and directories. The installed_msi section used the GitHub Actions installer. The other sections used the development checkout.",
+  "installed_msi": {
+    "product_commit": "d4345344002a4d56ed40dcf42b4087d4cc461be9",
+    "workflow_run": 46265421809,
+    "artifact_id": 15312865003,
+    "archive_sha256": "2d338a9d72ef27ab7596ce1b4d50dbb02c6b76b78b52df1b6dfa3961ed0307de",
+    "msi_sha256": "bfcd2a8d6a509b56e4102f8b2e4609823497224390dcdc47f2d9525d606552e2",
+    "installed_executables_matched_extracted_payload": true,
+    "plan_id": "ec004346-caa1-459a-87c8-93dbf6b97d34",
+    "authorization": "One browser confirmation in the installed Core's frontend returned HTTP 201. Repeating its request ID returned the same plan.",
+    "codex_run": "f09127de-30cf-4679-b201-66b2dafbbaa1",
+    "codex_sealed_at": "2026-11-29T13:26:40.437570Z",
+    "dsh_run": "2dbafb91-9abc-4dfb-85db-105771e0885a",
+    "dsh_activated_at": "2026-11-29T13:26:41.448453Z",
+    "outcome": "One run per stage. Codex wrote the marker file. DSH returned the predecessor's marker with zero tool calls. Both directory results were available. Opening the result in the installed frontend showed the same text.",
+    "native_desktop": "Background UI Automation in the installed desktop window opened the Work, found its branch and join cards, opened the DSH run's frozen reference, and revealed the plan and agent consent controls. Keyboard focus and pointer position stayed with the user.",
+    "upgrade": "The packaged Core upgraded a Windows v10 profile copy to v23. All existing rows from its 23 tables were preserved. Reopening showed the saved Work, completed parent, and active child.",
+    "original_profile_files_compared": 6,
+    "original_profile_files_unchanged": true
+  },
   "parallel_dispatch": {
     "endpoint": "POST /api/v1/works/{work_id}/sessions/{session_id}/dispatch",
     "work_id": "5094d281-ab18-4433-b313-8cd673d90a35",
