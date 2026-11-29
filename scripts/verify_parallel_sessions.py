@@ -96,7 +96,9 @@ def exercise(args):
                         failures.append(str(error))
                     persist()
             require(not failures, "DISPATCH_FAILED: " + ", ".join(failures))
+            require(len(set(report["run_ids"])) == 2, "RUN_IDENTITIES_NOT_DISTINCT")
             observed = []
+            checks = []
             deadline = time.monotonic() + 240
             for i, run_id in enumerate(report["run_ids"]):
                 path = root + "/runs/" + run_id
@@ -119,14 +121,23 @@ def exercise(args):
                         break
                     seq = events[-1]["seq"]
                 marker = re.search(r"ASG-PARALLEL-[01]-[a-f0-9]{32}", report["commands"][i]["input"]).group()
-                require(marker in "".join(e["payload"].get("text", "") for e in events if e["type"] == "TEXT"),
-                        "OUTPUT_MARKER_MISSING")
+                output = "".join(e["payload"].get("text", "") for e in events if e["type"] == "TEXT")
+                require(marker in output, "OUTPUT_MARKER_MISSING")
+                if args.expected_code:
+                    require(args.expected_code not in report["commands"][i]["input"], "CODE_ALREADY_IN_INSTRUCTION")
+                    require(args.expected_code in output, "CONTEXT_CODE_MISSING_FROM_OUTPUT")
+                tool_count = sum(e["type"] == "TOOL" for e in events)
+                if sessions[i]["provider"] == "DEEPSEEK_HARNESS":
+                    require(tool_count == 0, "TEXT_REVIEW_EMITTED_TOOL_ACTIVITY")
                 start, end = timestamps(events, sessions[i]["provider"])
                 observed.append((start, end))
+                checks.append({"provider": sessions[i]["provider"], "state": row["state"],
+                               "shared_artifact_found": True, "marker_found": True,
+                               "context_code_checked": bool(args.expected_code), "tool_events": tool_count})
             overlap = (min(end for _, end in observed) - max(start for start, _ in observed)).total_seconds()
             report["overlap_seconds"] = overlap
             require(overlap > 0, "PROVIDER_EXECUTIONS_DID_NOT_OVERLAP")
-            report.update(result="PASS", provider_windows=[[t.isoformat() for t in pair] for pair in observed])
+            report.update(result="PASS", checks=checks, provider_windows=[[t.isoformat() for t in pair] for pair in observed])
             report.pop("reason", None)
         except (httpx.HTTPError, RuntimeError) as error:
             report.update(result="UNVERIFIED", reason=str(error))
@@ -144,6 +155,7 @@ if __name__ == "__main__":
     second.add_argument("--dsh-session", type=UUID)
     second.add_argument("--wsl-session", type=UUID)
     p.add_argument("--expected-artifact", required=True, type=UUID, help="Relevant same-Work artifact expected in both automatic contexts")
+    p.add_argument("--expected-code", help="Optional fixture code present only in the artifact; require both models to quote it")
     p.add_argument("--report", required=True, type=Path, help="Unique local receipt file; reuse after ambiguous transport failure")
     p.add_argument("--run-live", required=True, action="store_true", help="Explicitly send two real model turns")
     exercise(p.parse_args())

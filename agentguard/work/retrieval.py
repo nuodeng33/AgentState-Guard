@@ -17,6 +17,10 @@ _logger = logging.getLogger(__name__)
 _PREFIX = "为这个句子生成表示以用于检索相关文章："
 
 
+class ModelChecksumError(ValueError):
+    """A bundled model asset differs from the version this Core supports."""
+
+
 @lru_cache(maxsize=1)
 def _encoder():
     import numpy as np
@@ -30,7 +34,7 @@ def _encoder():
     ):
         with (folder / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                raise ValueError("Retrieval model checksum mismatch")
+                raise ModelChecksumError(name)
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
     tokenizer.enable_truncation(max_length=512)
     tokenizer.enable_padding(pad_id=tokenizer.token_to_id("[PAD]"), pad_token="[PAD]")
@@ -127,6 +131,9 @@ def retrieve(conn, work_id, instruction, requirement_version, exclude=()):
     try:
         scores = _similarities(texts, instruction)
         best = _hybrid_rank(texts, instruction[:1800], scores)
+    except ModelChecksumError as error:
+        _logger.error("Bundled retrieval asset checksum mismatch: %s", error)
+        return {"status": "UNAVAILABLE", "reason_code": "WORK_RETRIEVAL_MODEL_CHECKSUM", "items": [], "coverage": coverage}
     except Exception as error:  # noqa: BLE001 - optional native runtimes define nonstandard exception classes
         _logger.warning("Work retrieval unavailable (%s)", type(error).__name__)
         return {"status": "UNAVAILABLE", "reason_code": "WORK_RETRIEVAL_UNAVAILABLE", "items": [], "coverage": coverage}

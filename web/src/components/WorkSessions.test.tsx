@@ -334,6 +334,31 @@ describe('work session management', () => {
     expect(post.mock.calls[1][1]).toEqual(post.mock.calls[0][1]);
   });
 
+  it('joins contiguous text for the same item in the log and sends the original events to delivery', async () => {
+    const entries = [
+      { kind: 'TEXT', payload: { item_id: 'reply', text: 'ASG-UI-WAKE' } },
+      { kind: 'TEXT', payload: { item_id: 'reply', text: '-OK' } },
+      { kind: 'TOOL', payload: { title: 'Read file' } },
+      { kind: 'TEXT', payload: { item_id: 'reply', text: 'After tool' } },
+      { kind: 'STATUS', payload: {} },
+      { kind: 'TEXT', payload: { item_id: 'reply', text: 'After hidden status' } },
+      { kind: 'TEXT', payload: { item_id: 'another', text: 'Other reply' } },
+      { kind: 'TEXT', payload: { text: 'Unidentified one' } },
+      { kind: 'TEXT', payload: { text: 'Unidentified two' } },
+    ].map((entry, index) => ({ ...entry, seq: index + 1, created_at: 'now' }));
+    const { props, stream } = fixture({ ...execution('COMPLETED'), last_seq: entries.length });
+    stream.mockResolvedValueOnce(eventResponse(entries.map(entry =>
+      `id: ${entry.seq}\ndata: ${JSON.stringify(entry)}\n\n`).join('')));
+    const deliver = vi.fn();
+    render(<WorkSessions {...props} onDelivery={deliver} />); await openSession();
+    expect(await screen.findByText('ASG-UI-WAKE-OK')).toBeTruthy();
+    expect(screen.getByText('1–2 · TEXT').parentElement?.textContent).toContain('ASG-UI-WAKE-OK');
+    for (const seq of [4, 6, 7, 8, 9]) expect(screen.getByText(`${seq} · TEXT`)).toBeTruthy();
+    expect(screen.getByText('3 · TOOL').parentElement?.textContent).toContain('Read file');
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare delivery' }));
+    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ events: entries }));
+  });
+
   it('detaches output on closing the panel without stopping execution', async () => {
     const { props, post, stream } = fixture(execution('RUNNING'));
     stream.mockImplementation(async () => new Response(new ReadableStream(), { headers: { 'Content-Type': 'text/event-stream' } }));

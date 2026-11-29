@@ -1,0 +1,83 @@
+{
+  "date": "2026-11-29",
+  "test_target": "Windows product Core from the development checkout, using isolated SQLite databases and workspace directories",
+  "parallel_dispatch": {
+    "endpoint": "POST /api/v1/works/{work_id}/sessions/{session_id}/dispatch",
+    "work_id": "5094d281-ab18-4433-b313-8cd673d90a35",
+    "shared_artifact_id": "cbc9dd07-aea4-438d-b9c1-ea1fb3453076",
+    "sessions_used_separate_tasks_and_scopes": true,
+    "runs": [
+      {
+        "provider": "CODEX",
+        "work_run_id": "4bfa3d11-9b85-4987-85d2-f249e9caf00f",
+        "state": "COMPLETED",
+        "start_evidence": "DISPATCH_ACCEPTED",
+        "observed_start": "2026-11-29T20:28:22.224982+08:00",
+        "observed_provider_result": "2026-11-29T20:28:31.791618+08:00"
+      },
+      {
+        "provider": "DEEPSEEK_HARNESS",
+        "work_run_id": "a1949e9f-4a5b-4577-af6c-e257e10425d0",
+        "state": "COMPLETED",
+        "start_evidence": "first provider TEXT observed, using the timestamp of the first buffered text chunk",
+        "observed_start": "2026-11-29T20:28:31.007348+08:00",
+        "observed_provider_result": "2026-11-29T20:28:31.029018+08:00",
+        "tool_events": 0
+      }
+    ],
+    "observed_overlap_seconds_lower_bound": 0.02167,
+    "output_checks": "Each model returned its distinct requested nonce. Both quoted the same code and four-second timing from the automatically selected Work artifact. Neither instruction contained the code.",
+    "reproduction_script": "scripts/verify_parallel_sessions.py"
+  },
+  "automatic_background_launch": {
+    "windows_codex": {
+      "trigger": "Restart of isolated Core, followed by a dispatch to its previously connected session",
+      "state_before": "DISCONNECTED",
+      "state_after": "READY",
+      "work_run_id": "4737f1f4-afad-4193-904e-f85bbbe759ea",
+      "same_native_session": true,
+      "one_dispatch_intent": true,
+      "repeat_request_returned_same_run": true,
+      "exact_model_receipt": "ASG-AUTO-WAKE-OK"
+    },
+    "windows_dsh": {
+      "trigger": "Stop the isolated Core's managed DSH child after the completed turn, then dispatch to that session",
+      "state_before": "DISCONNECTED",
+      "state_after": "READY",
+      "work_run_id": "95334ee3-726f-4c90-aac4-49a423d788cd",
+      "new_managed_process_observed": true,
+      "repeat_request_returned_same_run": true,
+      "provider_results": 1,
+      "tool_events": 0,
+      "model_receipt": "ASG-DSH-WAKE-VERIFIED",
+      "shared_artifact_code_in_output": true,
+      "cleanup": "Archived through the API and confirmed that the isolated Core had no DSH child remaining."
+    }
+  },
+  "human_interaction": {
+    "provider": "CODEX",
+    "question_run_id": "ef10ea5c-287f-4770-9ccb-c02c5f2b22d9",
+    "question_event_seq": 9,
+    "response_sent_event_seq": 12,
+    "post_answer_output": "ASG-ANSWER-OK",
+    "approval_run_id": "dd74e65e-90a9-4f15-8b47-d814e9cb3c85",
+    "offered_read_only_choices": ["DENY", "CANCEL"],
+    "decision_sent": "DENY",
+    "model_acknowledged_denial": true
+  },
+  "delivery": {
+    "first_submission_id": "8836ef27-4b97-4018-85b3-c7286164554e",
+    "first_review_state": "CHANGES_REQUESTED",
+    "second_submission_id": "2f20c257-f7a1-4f66-a8fb-8a07a1483296",
+    "new_file_contents_checked": true,
+    "second_review_state": "APPROVED",
+    "owner_acceptance_id": "aaf49d4c-ce6f-442a-af1d-c20dbdd89a89",
+    "premature_acceptance_rejected_on_each_submission": true
+  },
+  "ubuntu_wsl": {
+    "explicit_source_start_and_connect": "SUCCEEDED",
+    "native_codex_managed_scope_handshake": "READY",
+    "model_turn": "No independent signed-in Ubuntu Codex profile available for this test.",
+    "claude": "Not found in the default Ubuntu user's PATH or inspected standard locations."
+  }
+}

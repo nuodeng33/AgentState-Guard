@@ -325,6 +325,13 @@ jobs:
             desktop/src-tauri/target/release/*.exe
             desktop/src-tauri/target/release/bundle/msi/*.msi
 
+      - name: Upload Windows x64 installer
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+        with:
+          name: AgentState-Guard-Windows-x64-MSI
+          path: desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+
   # ── 5. Bundled Sidecar Runtime Smoke (No WebView Coverage) ─────
   runtime-smoke:
     runs-on: windows-latest

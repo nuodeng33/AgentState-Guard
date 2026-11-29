@@ -8,6 +8,8 @@
 
 安装包验收用独立的空 Core，运行 `python scripts/check_packaged_context.py --disposable-port PORT`。脚本在该服务创建测试 Work 和成果，先检查授权前的行为，再通过正常产品接口核验模型召回的文本和版本。
 
+需要安装时，从对应提交的 Desktop Windows 构建下载 `AgentState-Guard-Windows-x64-MSI`，解压后运行其中的 MSI。真实 Windows Codex 与 DSH 的双派和后台恢复记录见[实机验收](verification/WORK_AGENT_NATIVE_20261129.json)。DSH 使用原程序的账户，受管连接存续期间该凭据文件保持只读。若需要更新登录，可先在工作台归档这个 DSH 连接。
+
 ## 2026-10-23：真实恢复进程终止验收
 
 ```bash

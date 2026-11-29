@@ -36,7 +36,7 @@ def check(port):
         item["ref"]["ref_id"] == artifact["artifact_id"] and item["ref"]["version"] == 1
         and "第十一秒" in item["body"] for item in found["items"]
     ):
-        raise RuntimeError(f"Installed semantic retrieval failed ({found['status']})")
+        raise RuntimeError(f"Installed semantic retrieval failed ({found.get('reason_code', found['status'])})")
     print("PACKAGED_WORK_CONTEXT_VERIFIED")
 
 

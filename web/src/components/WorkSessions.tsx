@@ -60,6 +60,28 @@ const eventText = (event: { payload: Record<string, unknown> }) =>
     typeof event.payload.question === 'string' ? event.payload.question :
       typeof event.payload.summary === 'string' ? event.payload.summary :
         typeof event.payload.title === 'string' ? event.payload.title : '';
+const visibleEventKinds = new Set(['TEXT', 'MESSAGE', 'TOOL', 'APPROVAL', 'QUESTION', 'STATUS', 'FILE_CHANGE', 'OUTPUT_TRUNCATED', 'ERROR']);
+
+function outputRows(events: RunEvent[], eventBody: (event: RunEvent) => string) {
+  const rows: { start: number; end: number; kind: string; body: string; itemId: string | number | null }[] = [];
+  for (const event of events) {
+    if (!visibleEventKinds.has(event.kind)) continue;
+    const body = eventBody(event);
+    if (!body) continue;
+    const id = event.payload.item_id;
+    const itemId = event.kind === 'TEXT' && typeof event.payload.text === 'string' &&
+      ((typeof id === 'string' && id.trim() !== '') || (typeof id === 'number' && Number.isSafeInteger(id))) ? id : null;
+    const previous = rows[rows.length - 1];
+    if (itemId !== null && previous?.itemId === itemId && previous.end + 1 === event.seq) {
+      previous.body += body;
+      previous.end = event.seq;
+    } else {
+      rows.push({ start: event.seq, end: event.seq, kind: event.kind, body, itemId });
+    }
+  }
+  return rows;
+}
+
 function questionsFor(payload: Record<string, unknown>): Question[] {
   if (!Array.isArray(payload.questions)) return [];
   return payload.questions.filter((item): item is Question => Boolean(item && typeof item === 'object' &&
@@ -667,8 +689,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           })}
           <div className="work-run-events" role="log" aria-label={label('Execution output', '执行输出')} aria-live="off">
             {history.omitted > 0 && <small>{label('Earlier recorded entries', '更早的记录')} · {history.omitted}</small>}
-            {history.events.filter(event => ['TEXT', 'MESSAGE', 'TOOL', 'APPROVAL', 'QUESTION', 'STATUS', 'FILE_CHANGE', 'OUTPUT_TRUNCATED', 'ERROR'].includes(event.kind) && eventBody(event)).map(event => <div key={event.seq} className={`work-run-event event-${event.kind.toLowerCase()}`}>
-              <small>{event.seq} · {event.kind}</small><div>{eventBody(event)}</div>
+            {outputRows(history.events, eventBody).map(row => <div key={row.start} className={`work-run-event event-${row.kind.toLowerCase()}`}>
+              <small>{row.start === row.end ? row.start : `${row.start}–${row.end}`} · {row.kind}</small><div>{row.body}</div>
             </div>)}
           </div>
           <h4>{label('Observed changes', '观察到的差异')}</h4><small>{label('Coverage', '覆盖范围')} · {coverage || label('Unknown', '未知')}</small>

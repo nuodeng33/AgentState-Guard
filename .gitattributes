@@ -1,3 +1,6 @@
 # Preserve upstream vendor and generated shader whitespace verbatim.
 web/src/vendor/three.module.js -whitespace
 agentguard/web_static/assets/*.js -whitespace
+# These upstream files are verified at runtime against their exact published bytes.
+agentguard/work/model/tokenizer.json -text
+agentguard/work/model/model_quantized.onnx -text
