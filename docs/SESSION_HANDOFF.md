@@ -10,12 +10,21 @@ original migration record. It also handles profiles already advanced by the old
 upgrader. Conflicting partial schemas abort the transaction.
 
 On a SQLite backup of an affected Windows profile, the repair preserved rows
-from all 23 original tables and passed integrity and foreign-key checks. A new
-Work and its requirement could be reopened on a fresh connection. The installed
-November Core also passed the search → submission → review with historical v1
-→ save → reopen path in a real browser using a separate fixture. Native UIA
-read the installed WebView. Its action adapter reported no delivery for the
-search control. The six original profile files were restored byte for byte.
+from all 23 original tables and passed integrity and foreign-key checks.
+Windows MSI product commit `50ea2a9` was installed and the two executables
+matched its extracted payload. The installed desktop started on a copy of the
+default v10 database and configuration, created a Work and reopened its original
+requirement after a process restart. The native Work list showed the saved
+title. The six original profile files were restored byte for byte afterward.
+[Windows build and MSI checks](https://github.com/nuodeng33/AgentState-Guard/actions/runs/46254806383)
+
+The workbench flow was exercised on `bc07fd2`, whose frontend is identical
+to the upgrade fix. Native search located the target outside the initial list
+of 50. The installed window displayed the reviewer's feedback beside the exact
+submitted artifact v1 while the current requirement was v2. After returning
+to the saved board and restarting the owned process, the review and v1 text
+were visible again. The background UIA action returned no delivery, so
+foreground interaction for this fixture used explicit user authorization.
 
 ### 2026-11-19 Desktop workbench
 
