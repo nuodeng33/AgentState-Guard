@@ -411,6 +411,16 @@ class DomainRegistry:
         return source_id
 
     @_locked
+    def wake_bound_wsl(self, binding):
+        source = self._source(binding['source_id'])
+        identity = binding['identity']
+        if (source['kind'] != 'WSL' or source.get('guid') != identity.get('guid')
+                or not source.get('disk_identity') or source['disk_identity'] != identity.get('disk_identity')):
+            raise DomainError('DOMAIN_IDENTITY_CHANGED')
+        if not source['connected']:
+            self.connect(source['source_id'], start=True)
+
+    @_locked
     def connect(self, source_id: str, start: bool = False) -> dict:
         source = self._source(source_id)
         source_id = source['source_id']
@@ -623,6 +633,20 @@ class DomainRegistry:
                                        binding['identity']['disk_identity'] != source['disk_identity']):
             raise DomainError('DOMAIN_IDENTITY_CHANGED')
         return source, {'root': binding['root'], 'identity': binding['identity']['root']}
+
+    @_locked
+    def execution_location(self, binding: dict) -> dict:
+        source, payload = self._bound(binding)
+        if source['kind'] not in {'NATIVE', 'WSL'}:
+            return {}
+        location = self._call(source, {'action': 'execution_location', **payload})
+        if not location.get('chain') or location['chain'][0] != payload['identity']:
+            return {}
+        if source['kind'] == 'WSL':
+            if location.get('kind') != 'LOCAL_FS' or not source.get('disk_identity'):
+                return {}
+            return {**location, 'domain': 'WSL', 'disk': source['disk_identity']}
+        return {**location, 'domain': 'NATIVE'}
 
     @_locked
     def execution_launch(self, identity: dict, provider: str) -> dict:

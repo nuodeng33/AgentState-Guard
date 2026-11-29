@@ -81,7 +81,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -e "$env:GITHUB_WORKSPACE"
+          pip install -e ".[retrieval]"
           pip install pyinstaller
 
       - name: Build sidecar EXE
@@ -114,6 +114,8 @@ jobs:
             --hidden-import cryptography.hazmat `
             --hidden-import cryptography.hazmat.backends.openssl `
             --hidden-import cryptography.hazmat.primitives `
+            --collect-all onnxruntime `
+            --hidden-import tokenizers `
             --collect-data agentguard `
             --add-data "agentguard/discovery/application_probe.py;agentguard/discovery" `
             --add-data "agentguard/discovery/session_metadata.py;agentguard/discovery" `
@@ -231,6 +233,8 @@ jobs:
           if ($v.StatusCode -eq 200) { Write-Host "Versions API OK" } else { Write-Host "FAILED"; exit 1 }
 
           Write-Host "SIDECAR_STANDALONE_RUNTIME_VERIFIED"
+          python scripts/check_packaged_context.py --disposable-port $port
+          if ($LASTEXITCODE -ne 0) { throw "PACKAGED_WORK_CONTEXT_FAILED" }
 
           Write-Host "=== Shutting down sidecar ==="
           # Kill entire process tree (uvicorn may have child processes)

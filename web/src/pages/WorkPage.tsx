@@ -10,10 +10,11 @@ import { forgetSelectedCard, lastSelectedCard, recordOpenedWork, recordSelectedC
 import WorkSourceReading from './WorkSourceReading';
 import type { WorkArtifactEntry, WorkArtifactRef, WorkContentEntry, WorkReview } from './workContentTypes';
 import WorkDesk from './WorkDesk';
+import WorkDispatch, { DispatchDrafts, type DispatchObject } from '../components/WorkDispatch';
 import { frameTwoCards } from './workbenchViewport';
 import { workExcerpt } from './workExcerpt';
 import WorkAgents, { useWorkAgents, type WorkAgent } from './WorkAgents';
-import WorkSessions, { createWorkSessionMemory, type WorkRunOutput } from '../components/WorkSessions';
+import WorkSessions, { createWorkSessionMemory, type SessionSetup, type WorkRunOutput } from '../components/WorkSessions';
 import WorkDelivery from '../components/WorkDelivery';
 import WorkRecovery from '../components/WorkRecovery';
 import WorkEditor from '../components/WorkEditor';
@@ -23,7 +24,7 @@ import { agentTint } from './workAppearance';
 import { useAgentAppearances } from '../components/useAgentAppearances';
 import { AgentAppearancePicker } from '../components/AgentAppearancePicker';
 import type { ProtectionScopeCommand } from '../api/protection';
-import WorkExecutionStatus, { type ExecutionTarget } from '../components/WorkExecutionStatus';
+import WorkExecutionStatus, { type ExecutionTarget, type WorkRunActivity } from '../components/WorkExecutionStatus';
 import { AgentFilm, Icon, Prose } from './WorkVisuals';
 import './work.css';
 import './workWindow.css';
@@ -150,6 +151,13 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const [deliveryOutput, setDeliveryOutput] = useState<WorkRunOutput | null>(null);
   const deliveryOpener = useRef<HTMLElement | null>(null); const deliveryReturnsToSession = useRef(false);
   const sessionMemory = useRef(createWorkSessionMemory());
+  const [workActivity,setWorkActivity] = useState<{id:string;items:WorkRunActivity[]} | null>(null);
+  const dispatchDrafts = useRef(new DispatchDrafts());
+  const [dispatchObject, setDispatchObject] = useState<{ workId:string; value:DispatchObject; nonce:number } | null>(null);
+  const [sessionSetup, setSessionSetup] = useState<(SessionSetup & { workId:string }) | null>(null);
+  function assignObject(value: DispatchObject) {
+    if (work) setDispatchObject(old => ({ workId:work.id, value, nonce:(old?.nonce ?? 0)+1 }));
+  }
   const [protectionCommand, setProtectionCommand] = useState<ProtectionScopeCommand | null>(null);
   const sessionOpener = useRef<HTMLElement | null>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -894,6 +902,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     </> : <>
       <header className={`work-toolbar${inSpace ? ' is-desk-toolbar' : ''}`}><button className="work-back" onClick={back}><Icon name="back" />{t.back}</button><div className="work-heading"><span>{currentSurface}</span>{!inSpace && <h1 title={work.title}>{work.title}</h1>}</div>
         <WorkExecutionStatus key={work.id} client={client} workId={work.id} visible={visible} onOpen={openSessions}
+          onActivity={(id,items)=>setWorkActivity(old => old?.id===id && JSON.stringify(old.items)===JSON.stringify(items) ? old : {id,items})}
           onRequirement={version => { if (workRef.current?.id === work.id && workRef.current.requirement_version < version) void refreshDeliveryWork(work.id); }} />
         <button ref={menuButton} className="work-icon-button" aria-label={t.actions} title={t.actions} aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}><Icon name="more" /></button>
         {menuOpen && <div className="work-menu" role="group" aria-label={t.actions}><button onClick={() => openSessions()}>{t.sessions}</button><button onClick={() => openDelivery()}>{t.delivery}</button><button onClick={openRecovery}>{t.recovery}</button><button onClick={() => { setRecoveryPanel(false); openForm('task', menuButton.current); setMenuOpen(false); }}>{t.newTask}</button><button onClick={() => { setRecoveryPanel(false); openForm('artifact', menuButton.current); setMenuOpen(false); }}>{t.newArtifact}</button></div>}</header>
@@ -902,9 +911,21 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
           <option value="" disabled>{locale === 'zh-CN' ? `${board!.cards.length} 张卡片` : `${board!.cards.length} open ${board!.cards.length === 1 ? 'card' : 'cards'}`}</option>
           {board!.cards.map(card => <option key={key(card)} value={key(card)}>{locatorTitle(card)}{card.version !== null ? ` · v${card.version}` : ''}</option>)}
         </select>}
+        {locatedCard && locatedCard.kind !== 'requirement' && <button type="button" className="work-quiet" onClick={() => {
+          assignObject({kind:locatedCard.kind as DispatchObject['kind'], id:locatedCard.ref_id, version:locatedCard.version ?? undefined, label:locatorTitle(locatedCard)});
+          returnToSpace();
+        }}>{locale === 'zh-CN' ? '交给 Agent' : 'Assign to an agent'}</button>}
         <div className="work-zoom"><button className="work-icon-button" aria-label={t.zoomOut} onClick={() => zoom(1 / 1.2)}><Icon name="minus" /></button><span>{Math.round((board?.viewport.zoom ?? 1) * 100)}%</span><button className="work-icon-button" aria-label={t.zoomIn} onClick={() => zoom(1.2)}><Icon name="plus" /></button><button className="work-quiet" onClick={fit}><Icon name="fit" />{t.fit}</button></div></div>}
       {inSpace && <div className="work-desk-surface" ref={spaceSurface}>
         <WorkDesk key={work.id} work={work} canOpen={layoutReady} contents={deskContents} onContents={setDeskContents}
+          onAssign={assignObject}
+          collaboration={<WorkDispatch client={client} workId={work.id} revision={work.revision} version={work.requirement_version}
+            tasks={work.tasks} artifacts={work.artifacts} visible={visible && !sessionPanel && !agentPanel && !restOpen && !deliveryPanel && !recoveryPanel && !form && !active}
+            drafts={dispatchDrafts.current} opener={dispatchObject?.workId === work.id ? dispatchObject : null}
+            onOpenRun={openSessions} onAgents={() => openAgents()} onManageSessions={()=>openSessions()} activity={workActivity?.id===work.id?workActivity.items:[]}
+            onCreate={(taskId,fromSession) => { setSessionSetup({ workId:work.id, taskId, applicationId:fromSession?.application_id,
+              storeId:fromSession?.store_id, scopeId:fromSession?.scope_id }); openSessions(undefined, document.activeElement as HTMLElement); }}
+            onRevision={revision => { const current=workRef.current; if(current?.id===work.id){const next={...current,revision:Math.max(current.revision,revision)};workRef.current=next;setWork(next);} }} />}
           previewArtifact={(artifact, mode) => <CardContent client={client} work={work} reading={false} compactPreview excerpt={mode === 'excerpt'}
             card={{ kind: 'artifact', ref_id: artifact.id, version: artifact.version, x: 0, y: 0, width: 0, height: 0, scroll: 0 }}
             onScroll={() => {}} />}
@@ -1035,7 +1056,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     {work && <WorkProtectionLinks key={`protection-links:${work.id}`} client={client} workId={work.id} visible={visible && linksPanel}
       onClose={() => setLinksPanel(false)} onChanged={() => void refreshDeliveryWork(work.id)} />}
     <WorkRecovery protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} client={client} visible={recoveryPanel && visible && Boolean(work) && !loading && !restOpen && !agentPanel && !form && !active} onClose={closeRecovery} />
-    {work && <WorkSessions protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} key={`sessions:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} artifacts={work.artifacts} target={executionTarget} tasks={work.tasks} visible={sessionPanel && !deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeSessions} onOpenRequirement={compareRequirement} onDelivery={openDelivery} onRevision={revision => {
+    {work && <WorkSessions onObserved={openAgents} setup={sessionSetup?.workId===work.id ? sessionSetup : null} protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} key={`sessions:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} artifacts={work.artifacts} target={executionTarget} tasks={work.tasks} visible={sessionPanel && !deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeSessions} onOpenRequirement={compareRequirement} onDelivery={openDelivery} onRevision={revision => {
       const current = workRef.current; if (current?.id === work.id) { const next = { ...current, revision }; workRef.current = next; setWork(next); }
     }} />}
     {work && <WorkDelivery key={`delivery:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} owner={work.owner} artifacts={work.artifacts} output={deliveryOutput} visible={deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeDelivery} onOpenRequirement={compareRequirement} onChanged={() => refreshDeliveryWork(work.id)} onShowReview={openDeliveryReview} onShowArtifact={(id, version) => {

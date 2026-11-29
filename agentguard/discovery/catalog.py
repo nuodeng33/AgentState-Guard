@@ -309,6 +309,10 @@ class DiscoveryCatalog:
             age = (datetime.now(UTC) - datetime.fromisoformat(item["observed_at"])).total_seconds()
             item["freshness"] = "FRESH" if -5 <= age <= 120 else "STALE"
             if table == "discovery_applications":
+                if item.get("provider") == "DEEPSEEK_HARNESS":
+                    from agentguard.execution.dsh import managed_capability
+
+                    item["managed_execution"] = managed_capability(item["source_id"], item["path"])
                 installation_at = item.get("installation_observed_at")
                 installation_age = (datetime.now(UTC) - datetime.fromisoformat(installation_at)).total_seconds() if installation_at else None
                 item["installation_freshness"] = "UNKNOWN" if installation_age is None else "FRESH" if -5 <= installation_age <= 120 else "STALE"

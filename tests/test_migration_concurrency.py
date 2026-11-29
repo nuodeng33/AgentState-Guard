@@ -97,7 +97,7 @@ def test_concurrent_full_schema_preserves_seeded_history(tmp_path, initial_versi
         results = list(workers.map(migrate, range(2)))
     assert all(result["errors"] == [] for result in results), results
     applied = [step for result in results for step in result["applied"]]
-    assert len(applied) == len(set(applied)) == 20 - initial_version
+    assert len(applied) == len(set(applied)) == 21 - initial_version
     with sqlite3.connect(path) as connection:
         assert (
             connection.execute(
@@ -112,5 +112,5 @@ def test_concurrent_full_schema_preserves_seeded_history(tmp_path, initial_versi
         )
         assert connection.execute(
             "SELECT MAX(version) FROM schema_migrations"
-        ).fetchone() == (20,)
+        ).fetchone() == (21,)
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)

@@ -48,6 +48,7 @@ def codex_rpc(**overrides):
               "windowsSandbox/readiness": {"status": "ready"}, "thread/start": thread, "thread/resume": thread,
               "thread/fork": lambda params: {**thread(params), "thread": {"id": "thread-fork"}},
               "turn/start": {"turn": {"id": "turn-1", "status": "inProgress"}}, "turn/interrupt": {},
+              'experimentalFeature/list': {'data': []},
               'config/read': {'config': {'mcp_servers': {'external': {'enabled': True}}}}}
     return FakeRpc({**values, **overrides})
 
@@ -59,6 +60,23 @@ def kimi_rpc(**overrides):
               "session/new": {"sessionId": "kimi-1"}, "session/resume": {}, "session/load": {},
               "session/prompt": {"stopReason": "end_turn"}}
     return FakeRpc({**values, **overrides})
+
+
+@pytest.mark.parametrize("stage,available", [
+    ("underDevelopment", True), ("removed", False),
+])
+def test_codex_question_tool_only_enabled_on_threads_that_advertise_it(stage, available):
+    rpc = codex_rpc(**{"experimentalFeature/list": {
+        "data": [{"name": "default_mode_request_user_input", "enabled": False, "stage": stage}],
+    }})
+    provider = CodexProvider(rpc)
+    assert provider.initialize()["questions"] is available
+    provider.create_session("/work", read_only=True)
+    params = next(params for method, params in rpc.calls if method == "thread/start")
+    assert (params["config"]["features"].get("default_mode_request_user_input") is True) is available
+    assert params["sandbox"] == "read-only"
+    assert params["approvalsReviewer"] == "user"
+    assert params["config"]["features"]["multi_agent"] is False
 
 
 def test_codex_handshake_and_turn_use_confirmed_policy_without_auth_payload():

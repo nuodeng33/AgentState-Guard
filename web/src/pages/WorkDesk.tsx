@@ -19,6 +19,8 @@ type Props = {
     tasks: WorkContentEntry[];
     artifacts: WorkArtifactEntry[];
   };
+  collaboration?: ReactNode;
+  onAssign?: (object: {kind:'task'|'artifact';id:string;version?:number;label:string}) => void;
   canOpen: boolean;
   contents: Contents;
   onContents: (next: Contents) => void;
@@ -29,7 +31,7 @@ type Props = {
   onCreate: (kind: 'task' | 'artifact', opener: HTMLButtonElement) => void;
 };
 
-export default function WorkDesk({ work, canOpen, contents, onContents, continueButton, onContinue, onOpen, onCreate, previewArtifact }: Props) {
+export default function WorkDesk({ work, canOpen, contents, onContents, continueButton, onContinue, onOpen, onCreate, previewArtifact, collaboration, onAssign }: Props) {
   const { locale } = useI18n();
   const t = workspaceCopy[locale];
   const zh = locale === 'zh-CN';
@@ -98,6 +100,9 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
           onClick={() => onOpen(requirement(artifact.requirement_version), 'origin:' + id)}>
           <Icon name="link" size={13} />{zh ? '源自要求' : 'From requirement'} v{artifact.requirement_version}
         </button>
+        {onAssign && <button type="button" className="desk-add" onClick={() => onAssign({kind:'artifact',id:artifact.id,version:artifact.version,label:artifact.title})}>
+          {zh ? '交给下一位' : 'Hand off'}
+        </button>}
         <button type="button" className="desk-peek-action"
           aria-label={(zh ? '速览 ' : 'Peek at ') + artifact.title} aria-expanded={inPreview}
           aria-controls={inPreview ? previewId : undefined} onClick={event => togglePreview(id, event.currentTarget)}>
@@ -156,6 +161,7 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
         </section>}
       </div>
 
+      {collaboration}
       <div className="desk-secondary">
         <div className="desk-contents-head">
           <button type="button" className="desk-contents-toggle" aria-label={t.currentContents} aria-expanded={contents.open}
@@ -175,7 +181,7 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
                 return <li key={task.id}><button type="button" disabled={!canOpen} title={task.title} data-desk-card={id}
                   onClick={() => onOpen({ kind: 'task', ref_id: task.id, version: null }, id)}>
                   <span className="desk-task-icon"><Icon name="task" size={16} /></span><span className="desk-row-title">{task.title}</span><span className="desk-arrow"><Icon name="back" size={14} /></span>
-                </button></li>;
+                </button>{onAssign && <button type="button" className="desk-task-assign" onClick={() => onAssign({kind:'task',id:task.id,label:task.title})}>{zh ? '派工' : 'Assign'}</button>}</li>;
               })}
             </ul> : <button type="button" className="desk-next-button" aria-label={t.newTask} onClick={event => onCreate('task', event.currentTarget)}>
               <span className="desk-next-icon"><Icon name="plus" size={16} /></span>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiActionError, ApiRequestError, SessionUnavailableError, type ApiClient } from '../api/client';
 import {
-  executionBase, normalizeRun, normalizeSession, readProtectionVersions, readRunEvents, runIsActive,
+  canDispatch, dispatchEndpoint, executionBase, normalizeRun, normalizeSession, readProtectionVersions, readRunEvents, runIsActive,
   type ChangeReference, type ExecutionPage, type ExecutionRun, type ProtectionScope,
   type RunEvent, type WorkSession,
 } from '../api/execution';
@@ -13,10 +13,14 @@ import ProjectConnectionCatalog from './ProjectConnectionCatalog';
 import type { ProtectionScopeCommand } from '../api/protection';
 import WorkPendingInstructionPanel, { pendingContextKey, type PendingInstructionMemory, type PendingInstructionBlock } from './WorkPendingInstructionPanel';
 import SessionNicknameEditor from './SessionNicknameEditor';
+import WorkSharedContext from './WorkSharedContext';
+import DispatchWakeStatus, { dispatchFailure, wakeLabel, type WakeKind } from './DispatchWakeStatus';
+import WorkJoinCatalog, {applicationName, canRequestManagedSession, DSH_TEXT_STORE} from './WorkJoinCatalog';
+import type {ConnectionSource} from '../pages/EnvironmentSourceControls';
 import WorkRunContext, { type RunContextChoice } from './WorkRunContext';
 import type { ExecutionTarget } from './WorkExecutionStatus';
 
-type PendingCommand = { signature: string; payload: Record<string, unknown> };
+type PendingCommand = { signature: string; payload: Record<string, unknown>; path?: string };
 export type WorkSessionMemory = {
   drafts: Map<string, string>;
   commands: Map<string, PendingCommand>;
@@ -26,6 +30,8 @@ export type WorkSessionMemory = {
 };
 export const createWorkSessionMemory = (): WorkSessionMemory => ({ drafts: new Map(), commands: new Map(), contexts: new Map(), requirements: new Map(), pendingInstructions: new Map() });
 
+export type SessionSetup = { taskId?: string; applicationId?: string; scopeId?: string; storeId?: string };
+
 type Props = {
   client: ApiClient; workId: string; revision: number; requirementVersion: number;
   tasks: { id: string; title: string }[]; visible?: boolean; memory: WorkSessionMemory;
@@ -33,6 +39,8 @@ type Props = {
   onOpenRequirement: (version: number) => void;
   onDelivery?: (output: WorkRunOutput) => void;
   target?: ExecutionTarget | null;
+  onObserved?: (agentId?:string)=>void;
+  setup?: SessionSetup | null;
   artifacts?: { id: string; title: string; version: number }[];
   protectionCommand?: ProtectionScopeCommand | null;
   onProtectionCommandChange?: (command: ProtectionScopeCommand | null) => void;
@@ -60,7 +68,7 @@ function questionsFor(payload: Record<string, unknown>): Question[] {
 }
 
 export default function WorkSessions({ client, workId, revision, requirementVersion, tasks, visible = true,
-  memory, onClose, onRevision, onOpenRequirement, onDelivery, target, artifacts = [], protectionCommand, onProtectionCommandChange }: Props) {
+  memory, onClose, onRevision, onOpenRequirement, onDelivery, target, setup, onObserved, artifacts = [], protectionCommand, onProtectionCommandChange }: Props) {
   const { locale } = useI18n(); const zh = locale === 'zh-CN';
   const label = (en: string, cn: string) => zh ? cn : en;
   const [items, setItems] = useState<WorkSession[]>([]);
@@ -72,12 +80,23 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const [history, setHistory] = useState<EventHistory>({ after: 0, events: [], omitted: 0 });
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false); const busyRef = useRef(false);
+  const [waking, setWaking] = useState<{sessionId: string; kind: WakeKind} | null>(null);
   const [error, setError] = useState(''); const [streamState, setStreamState] = useState('');
   const [refresh, setRefresh] = useState(0); const [hasMore, setHasMore] = useState(false);
   const [runsMore, setRunsMore] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [creation, setCreation] = useState<CreateDraft>(emptyCreate);
+  const lastSetup = useRef<typeof setup>(null);
+  useEffect(() => {
+    if (!visible || !setup || setup===lastSetup.current) return;
+    lastSetup.current=setup;
+    setSelected(null); setSession(null); setRunId(null); setRun(null); setCreateOpen(true);
+    setCreation({...emptyCreate, task_id:setup.taskId || '', application_id:setup.applicationId || '',
+      scope_id:setup.scopeId || '', store_id:setup.storeId || ''});
+  }, [visible, setup]);
   const [applications, setApplications] = useState<DiscoveryApplication[]>([]);
+  const [sources,setSources] = useState<ConnectionSource[]>([]);
+  const [sourceReadFailed,setSourceReadFailed] = useState(false);
   const [stores, setStores] = useState<DiscoverySessionStore[]>([]);
   const [scopes, setScopes] = useState<ProtectionScope[]>([]);
   const [localProtectionCommand, setLocalProtectionCommand] = useState<ProtectionScopeCommand | null>(null);
@@ -293,11 +312,18 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   }, [runId, run?.file_result?.baseline_id, run?.file_result?.version_id]);
 
   const application = applications.find(item => item.id === creation.application_id);
+  const textReview = application?.provider === 'DEEPSEEK_HARNESS';
   const store = stores.find(item => item.id === creation.store_id);
+  const selectedStoreId = textReview ? DSH_TEXT_STORE : store?.id;
+  const validStore = textReview || Boolean(store && store.source_id === application?.source_id && ['AVAILABLE','EMPTY','DEGRADED'].includes(store.status));
   const scope = scopes.find(item => item.id === creation.scope_id);
   useEffect(() => {
     if (!visible || !createOpen) return;
     let active = true; setCatalogBusy(true); setCatalogError('');
+    void client.get<{items:ConnectionSource[]}>('/api/v1/discovery/sources').then(value=>{
+      if (!Array.isArray(value.items)) throw new Error('Invalid sources');
+      if (active) { setSources(value.items); setSourceReadFailed(false); }
+    }).catch(()=>{if(active){setSources([]);setSourceReadFailed(true);}});
     void Promise.all([
       client.get<DiscoveryPage<DiscoveryApplication>>('/api/v1/discovery/applications?limit=50&offset=0'),
       client.get<{ items: ProtectionScope[] }>('/api/v1/protection/scopes'),
@@ -312,7 +338,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   useEffect(() => {
     setStores([]); setBindings([]); setStoreMore(false); setBindingMore(false);
     catalogOffsets.current.stores = 0; catalogOffsets.current.bindings = 0;
-    if (!visible || !createOpen || !application) return;
+    if (!visible || !createOpen || !application || textReview) return;
     let active = true; setCatalogBusy(true);
     void client.get<DiscoveryPage<DiscoverySessionStore>>(`/api/v1/discovery/sources/${encodeURIComponent(application.source_id)}/session-stores?limit=50&offset=0`)
       .then(page => { if (active && live.current) { setStores(page.items.filter(item => item.provider === application.provider && item.source_id === application.source_id)); setStoreMore(page.has_more); catalogOffsets.current.stores = page.next_offset ?? page.items.length; } })
@@ -365,28 +391,29 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     const signature = JSON.stringify(Object.fromEntries(Object.entries(fields).filter(([name]) => name !== 'expected_revision')));
     let command = memory.commands.get(key);
     if (!command || command.signature !== signature) {
-      command = { signature, payload: { ...fields, request_id: crypto.randomUUID() } };
+      command = { signature, path, payload: { ...fields, request_id: crypto.randomUUID() } };
       memory.commands.set(key, command);
     }
     try {
-      const result = await client.post<Record<string, unknown>>(path, command.payload);
+      const result = await client.post<Record<string, unknown>>(command.path ?? path, command.payload);
       memory.commands.delete(key);
       if (live.current) await completed(result);
     } catch (err) {
       if (err instanceof ApiActionError && err.reasonCode?.endsWith('REVISION_CONFLICT')) memory.commands.delete(key);
-      if (live.current) setError(safeError(err));
+      if (live.current) setError(err instanceof ApiActionError && err.reasonCode && (path.endsWith('/dispatch') || err.reasonCode.startsWith('DSH_'))
+        ? dispatchFailure(err.reasonCode, zh) : safeError(err));
     } finally { busyRef.current = false; if (live.current) setBusy(false); }
   }
   async function createSession(event: FormEvent) {
     event.preventDefault();
-    if (scopeCommand || !application || !['AVAILABLE', 'RUNNING'].includes(application.status) ||
-      !store || !['AVAILABLE', 'EMPTY', 'DEGRADED'].includes(store.status) || store.source_id !== application.source_id ||
+    if (scopeCommand || !application || !canRequestManagedSession(application,sources) ||
+      !validStore || !selectedStoreId ||
       !scope || scope.source_id !== application.source_id || !scope.enabled || scope.status === 'RETIRED' || !creation.control_consent ||
       (creation.mode === 'CONTINUE' && !bindings.some(item => item.binding_id === creation.binding_id))) return;
-    const fields = { expected_revision: currentRevision.current, application_id: application.id, store_id: store.id,
+    const fields = { expected_revision: currentRevision.current, application_id: application.id, store_id: selectedStoreId,
       scope_id: scope.id, task_id: creation.task_id || null, mode: creation.mode,
       binding_id: creation.mode === 'CONTINUE' ? creation.binding_id : null,
-      read_only: creation.read_only, control_consent: true };
+      read_only: textReview || creation.read_only, control_consent: true };
     await perform(`${workId}:create`, fields, `${executionBase(workId)}/sessions`, result => {
       if (typeof result.revision === 'number') callbacks.current.onRevision(result.revision);
       setCreateOpen(false); setCreation(emptyCreate);
@@ -396,12 +423,14 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   }
   async function startRun(event: FormEvent) {
     event.preventDefault();
-    if (!session || session.status !== 'READY' || !session.capabilities.send || !input.trim() ||
+    if (!session || !canDispatch(session) || !input.trim() ||
       inputRequirement !== requirementVersion || queueBlock.occupied || queueBlock.uncertain || queueBlock.unavailable || runs.some(item => runIsActive(item.status)) || run && runIsActive(run.status)) return;
     const target = session.id;
+    const wake = session.dispatch_readiness?.state === 'CAN_START' && session.dispatch_readiness.source_kind;
+    if (wake) setWaking({sessionId:target,kind:wake});
     await perform(`${workId}:${target}:run`, { expected_revision: session.revision,
       requirement_version: inputRequirement, input, context_refs: contexts.map(choice => choice.ref) },
-    `${executionBase(workId)}/sessions/${encodeURIComponent(target)}/runs`, result => {
+    dispatchEndpoint(workId, session), result => {
       memory.drafts.delete(`${workId}:${target}`);
       if (selection.current.selected === target) {
         setInput('');
@@ -409,6 +438,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
         setRefresh(value => value + 1);
       }
     });
+    if (live.current) setWaking(null);
   }
   async function cancelRun() {
     if (!run || !session?.capabilities.cancel || !runIsActive(run.status) || run.status === 'UNCERTAIN') return;
@@ -473,8 +503,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
 
   if (!visible) return null;
   const sourceScopes = scopes.filter(item => item.source_id === application?.source_id);
-  const createReady = !scopeCommand && application && ['AVAILABLE', 'RUNNING'].includes(application.status) && store && ['AVAILABLE', 'EMPTY', 'DEGRADED'].includes(store.status) &&
-    scope && scope.source_id === application.source_id && store.source_id === application.source_id && Boolean(scope.enabled) && scope.status !== 'RETIRED' && creation.control_consent &&
+  const createReady = !scopeCommand && application && canRequestManagedSession(application,sources) && validStore && selectedStoreId &&
+    scope && scope.source_id === application.source_id && Boolean(scope.enabled) && scope.status !== 'RETIRED' && creation.control_consent &&
     (creation.mode === 'NEW' || bindings.some(item => item.binding_id === creation.binding_id));
   const active = runs.some(item => runIsActive(item.status)) || Boolean(run && runIsActive(run.status));
   const predecessor = run && runIsActive(run.status) ? run : runs.find(item => runIsActive(item.status));
@@ -498,16 +528,21 @@ export default function WorkSessions({ client, workId, revision, requirementVers
         {createOpen && <form className="work-session-create" onSubmit={createSession}>
           <h3>{label('Create session', '创建会话')}</h3>
           {catalogError && <p role="alert">{catalogError}</p>}
-          <label>{label('Application', '应用')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.application_id} onChange={event => setCreation(old => ({ ...old, application_id: event.target.value, store_id: '', scope_id: '', binding_id: '' }))}>
+          <WorkJoinCatalog client={client} apps={applications} sources={sources} busy={busy || Boolean(scopeCommand)}
+            onChanged={()=>setRefresh(value=>value+1)} onObserved={onObserved}/>
+          {sourceReadFailed && <small>{label('Source state unavailable. Reload to check environment connections.', '环境状态暂不可用，可刷新后检查连接。')}</small>}
+          <h4>{label('Managed connection candidates', '可申请受管的程序')}</h4>
+          <label>{label('Application', '应用')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.application_id} onChange={event => setCreation(old => ({ ...emptyCreate, task_id: old.task_id, application_id: event.target.value }))}>
             <option value="">{label('Select application', '选择应用')}</option>
-            {applications.map(item => <option key={item.id} value={item.id}>{item.label || item.provider} · {item.source_id} · {item.path} · {item.status}</option>)}
+            {applications.filter(item=>canRequestManagedSession(item,sources)).map(item => <option key={item.id} value={item.id}>{applicationName(item)} · {item.provider === 'DEEPSEEK_HARNESS' ? label('Text review','文本复核')+' · ' : ''}{item.source_id} · {item.path} · {item.status}</option>)}
           </select></label>
           {appMore && <button type="button" disabled={catalogBusy} onClick={() => void loadMoreCatalog('applications')}>{label('Load more applications', '加载更多应用')}</button>}
           {application && <small className="work-session-identity">{application.path}<br />{displayCode(application.reason_code)}</small>}
+          {textReview ? <p className="work-session-identity">{label('ASG text review uses the local DSH account. The agent receives the instruction and attached material. File, terminal and MCP tools are disabled.', 'ASG 文本复核会使用本机 DSH 账户。它可以阅读指令和随附资料，文件、终端与 MCP 工具均已关闭。')}</p> :
           <label>{label('Session store', '会话库')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.store_id} onChange={event => setCreation(old => ({ ...old, store_id: event.target.value, binding_id: '' }))}>
             <option value="">{label('Select session store', '选择会话库')}</option>
             {stores.map(item => <option key={item.id} value={item.id}>{item.path} · {item.status}</option>)}
-          </select></label>
+          </select></label>}
           {storeMore && <button type="button" disabled={catalogBusy} onClick={() => void loadMoreCatalog('stores')}>{label('Load more stores', '加载更多会话库')}</button>}
           {store && <small>{displayCode(store.reason_code)}</small>}
           <label>{label('Protected directory', '保护目录')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.scope_id} onChange={event => setCreation(old => ({ ...old, scope_id: event.target.value }))}>
@@ -525,16 +560,16 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           <label>{label('Task (optional)', '任务（可选）')}<select value={creation.task_id} onChange={event => setCreation(old => ({ ...old, task_id: event.target.value }))}>
             <option value="">{label('Whole work', '整个工作')}</option>{tasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
           </select></label>
-          <fieldset className="work-session-modes"><legend>{label('Context', '上下文')}</legend>
+          {!textReview && <fieldset className="work-session-modes"><legend>{label('Context', '上下文')}</legend>
             {(['NEW', 'CONTINUE'] as const).map(mode => <label key={mode}><input type="radio" name={`session-mode-${workId}`} checked={creation.mode === mode}
               onChange={() => setCreation(old => ({ ...old, mode, binding_id: '' }))} />{mode === 'NEW' ? label('New', '全新') : label('Continue existing', '继续已有会话')}</label>)}
-          </fieldset>
+          </fieldset>}
           {creation.mode === 'CONTINUE' && <label>{label('Existing session', '已有会话')}<select required value={creation.binding_id} onChange={event => setCreation(old => ({ ...old, binding_id: event.target.value }))}>
             <option value="">{label('Select exact session', '选择具体会话')}</option>
             {bindings.map(binding => <option key={binding.binding_id} value={binding.binding_id}>{binding.title || binding.provider || ''} · {binding.native_session_id || binding.session_id} · {binding.cwd || ''}</option>)}
           </select></label>}
           {creation.mode === 'CONTINUE' && bindingMore && <button type="button" disabled={catalogBusy} onClick={() => void loadMoreCatalog('bindings')}>{label('Load more existing sessions', '加载更多已有会话')}</button>}
-          <label className="work-session-check"><input type="checkbox" checked={creation.read_only} onChange={event => setCreation(old => ({ ...old, read_only: event.target.checked }))} />{label('Read only', '只读')}</label>
+          <label className="work-session-check"><input type="checkbox" disabled={textReview} checked={textReview || creation.read_only} onChange={event => setCreation(old => ({ ...old, read_only: event.target.checked }))} />{label('Read only', '只读')}</label>
           <label className="work-session-check"><input type="checkbox" required checked={creation.control_consent} onChange={event => setCreation(old => ({ ...old, control_consent: event.target.checked }))} />{label('Allow ASG to manage this session', '允许 ASG 管理此会话')}</label>
           <footer><button type="button" onClick={() => setCreateOpen(false)}>{label('Close', '关闭')}</button><button disabled={busy || catalogBusy || !createReady}>{label('Create', '创建')}</button></footer>
         </form>}
@@ -542,6 +577,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
         {!loading && !items.length && <p>{label('No managed sessions', '暂无受管会话')}</p>}
         <div className="work-session-list">{items.map(item => <button type="button" key={item.id} onClick={() => { setSelected(item.id); setCreateOpen(false); setRunId(null); }}>
           <strong>{item.nickname || `${item.provider} · ${item.native_session_id || item.id}`}</strong><span>{statusLabel(item.status)}{item.read_only ? ` · ${label('Read only', '只读')}` : ''}</span>
+          {item.dispatch_readiness?.state === 'CAN_START' && item.dispatch_readiness.source_kind &&
+            <small>{wakeLabel(item.dispatch_readiness.source_kind, zh)}</small>}
           {item.reason_code && <small>{displayCode(item.reason_code)}</small>}
         </button>)}</div>
         {hasMore && <button type="button" disabled={loading} onClick={() => void loadSessions(true)}>{label('Load more sessions', '加载更多会话')}</button>}
@@ -564,9 +601,12 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           <WorkRunContext key={draftKey} client={client} workId={workId} artifacts={artifacts} fileResult={run?.file_result} selected={contexts} disabled={busy || queueUncertain}
             onChange={choices => { setContexts(choices); memory.contexts.set(draftKey, choices); }} />
           <textarea id={`run-input-${session.id}`} value={input} disabled={queueUncertain} maxLength={100000} rows={4} onChange={event => { setInput(event.target.value); memory.drafts.set(draftKey, event.target.value); }} />
-          <button disabled={busy || loading || queueBlock.occupied || queueBlock.unavailable || queueUncertain || active || inputRequirement !== requirementVersion || session.status !== 'READY' || !session.capabilities.send || !input.trim()}>{label('Start execution', '开始执行')}</button>
+          {session.dispatch_readiness?.state === 'CAN_START' && session.dispatch_readiness.source_kind &&
+            <small>{wakeLabel(session.dispatch_readiness.source_kind, zh)}</small>}
+          <button disabled={busy || loading || queueBlock.occupied || queueBlock.unavailable || queueUncertain || active || inputRequirement !== requirementVersion || !canDispatch(session) || !input.trim()}>{label('Start execution', '开始执行')}</button>
+          {waking?.sessionId===session.id && <DispatchWakeStatus client={client} workId={workId} sessionId={session.id} kind={waking.kind}/>}
           {active && <small>{label('This draft has not been sent. Send it after the current execution ends, or request a stop and wait for confirmation.', '此草稿尚未发送。当前执行结束后再发送，或请求停止并等待确认。')}</small>}
-          {!session.capabilities.send && <small>{label('Input unavailable', '输入不可用')} {displayCode(session.reason_code)}</small>}
+          {!canDispatch(session) && <small>{label('Input unavailable', '输入不可用')} {dispatchFailure(session.dispatch_readiness?.reason_code ?? session.reason_code,zh)}</small>}
         </form>
         <WorkPendingInstructionPanel key={`${workId}:${session.id}`} client={client} workId={workId} sessionId={session.id}
           sessionRevision={session.revision} predecessorRunId={predecessor?.id} visible={visible} disabled={busy}
@@ -598,6 +638,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           <header><strong>{statusLabel(run.status)}</strong><span>{streamState === 'DISCONNECTED' ? label('Connection interrupted', '连接中断') : streamState === 'RECONNECTING' ? label('Reconnecting', '正在重连') : streamState === 'UNAVAILABLE' ? label('Live output unavailable', '实时输出不可用') : ''}</span>
             {runIsActive(run.status) && run.status !== 'UNCERTAIN' && <button type="button" aria-label={label('Stop execution', '停止执行')} title={label('Stop execution', '停止执行')} disabled={busy || !session.capabilities.cancel || run.status === 'CANCELLING'} onClick={() => void cancelRun()}>■</button>}
           </header>
+          {run.sharedContext && <WorkSharedContext value={run.sharedContext} frozen />}
           {run.reason_code && <p>{displayCode(run.reason_code)}</p>}
           {run.requirement_version > 0 && <button type="button" onClick={() => onOpenRequirement(run.requirement_version)}>{label('Requirement', '要求')} v{run.requirement_version}</button>}
           {run.status === 'UNCERTAIN' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${run.id}:reconcile`, {}, `${executionBase(workId)}/runs/${encodeURIComponent(run.id)}/reconcile`, () => { setRefresh(value => value + 1); })}>{label('Reconcile execution', '核对执行结果')}</button>}

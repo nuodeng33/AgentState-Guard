@@ -695,6 +695,14 @@ class MigrationEngine:
 
         self.register(Migration(20, "Pending instructions and Work agent appearance",
                                 WORK_EXTENSIONS_SQL, WORK_EXTENSIONS_DOWN_SQL))
+        self.register(Migration(21, "Work context sharing preference",
+            """CREATE TABLE work_context_sharing (
+                work_id TEXT PRIMARY KEY REFERENCES works(id), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+                grant_revision INTEGER NOT NULL
+            );
+            ALTER TABLE work_acceptances ADD COLUMN approved_review_id TEXT REFERENCES work_reviews(id);
+            """, """ALTER TABLE work_acceptances DROP COLUMN approved_review_id;
+            DROP TABLE work_context_sharing;"""))
 
     def register(self, migration: Migration) -> None:
         self._migrations[migration.version] = migration

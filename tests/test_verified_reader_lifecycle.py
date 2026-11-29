@@ -108,7 +108,8 @@ def test_scope_teardown_closes_unmanaged_app_reader_before_next_test_patches(tmp
     root = Path(__file__).resolve().parents[1]
     environment = {**os.environ, "PYTHONPATH": str(root), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", str(scenario), "-q", "--tb=short",
+        [sys.executable, "-m", "pytest", str(scenario / "test_reader_scope.py"), "--rootdir", str(scenario),
+         "--confcutdir", str(scenario), "-q", "--tb=short",
          "--disable-warnings", "--maxfail=0", "--basetemp", str(tmp_path / "inner-temp")],
         cwd=root, env=environment, capture_output=True, text=True, timeout=30, check=False,
     )

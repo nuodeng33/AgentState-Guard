@@ -143,8 +143,8 @@ def normalize(provider: str, raw: dict) -> list[dict]:
                                                "request_digest": _digest(params)}, params, raw["id"])]
         if method == "error":
             return [_event("provider.error", {"reason_code": "EXECUTION_PROVIDER_ERROR", "will_retry": params.get("willRetry") is True}, params)]
-    if provider == "KIMI_CODE":
-        if method == "session/request_permission" and _id(raw.get("id")) is not None:
+    if provider in {"KIMI_CODE", "DEEPSEEK_HARNESS"}:
+        if provider == "KIMI_CODE" and method == "session/request_permission" and _id(raw.get("id")) is not None:
             options = params.get("options", [])
             kinds = {_object(option).get("kind") for option in options} if isinstance(options, list) else set()
             allowed = ["DENY", "CANCEL"]
@@ -296,6 +296,20 @@ class CodexProvider(ProviderClient):
                              "create": True, "resume": True, "fork": True, "send": True, "stream": True, "cancel": True,
                              "read_only_supported": ready, "write": ready, "scope_enforcement": "PROVIDER_SANDBOX" if ready else "UNAVAILABLE",
                              "sandbox_status": sandbox_status, "client_fs": False, "client_terminal": False}
+        self.capabilities["questions"] = False
+        if ready:
+            # The normal Codex mode may hide the question tool by default. Only
+            # enable it on this thread when the connected provider advertises it.
+            try:
+                features = self.rpc.request("experimentalFeature/list", {"limit": 200}, timeout=timeout).get("data")
+            except RpcRemoteError:
+                features = None
+            if isinstance(features, list):
+                self.capabilities["questions"] = any(
+                    isinstance(item, dict) and item.get("name") == "default_mode_request_user_input"
+                    and item.get("stage") in {"underDevelopment", "beta", "stable"}
+                    for item in features
+                )
         if not ready:
             self.capabilities["reason_code"] = ("EXECUTION_PROVIDER_VERSION_CHANGED" if self._scope_proof is not None
                                                 else "EXECUTION_PROVIDER_SCOPE_UNVERIFIED")
@@ -347,6 +361,8 @@ class CodexProvider(ProviderClient):
                      'features': {'apps': False, 'multi_agent': False}, 'web_search': 'disabled',
                      'sandbox_workspace_write': {'network_access': False, 'exclude_tmpdir_env_var': True,
                                                  'exclude_slash_tmp': True}}
+        if self.capabilities.get("questions"):
+            overrides["features"]["default_mode_request_user_input"] = True
         tool_names = ()
         if self._scoped:
             tool_names = self._scoped_configuration(effective)
@@ -473,9 +489,8 @@ class CodexProvider(ProviderClient):
         return {"decision": {"ALLOW_ONCE": "accept", "DENY": "decline", "CANCEL": "cancel"}[decision]}
 
 
-class KimiProvider(ProviderClient):
-    provider = "KIMI_CODE"
-    request_methods = frozenset({"session/request_permission"})
+class AcpProvider(ProviderClient):
+    text_only = False
 
     def __init__(self, rpc: RpcProcess, on_event=None):
         super().__init__(rpc, on_event)
@@ -499,6 +514,8 @@ class KimiProvider(ProviderClient):
         if result.get("protocolVersion") != 1:
             raise ProviderError("EXECUTION_ACP_VERSION_UNSUPPORTED")
         capabilities = _object(result.get("agentCapabilities"))
+        if self.text_only and _object(result.get("agentInfo")).get("name") != "deepseek-harness-acp":
+            raise ProviderError("DSH_TEXT_PROFILE_UNVERIFIED")
         session_capabilities = _object(capabilities.get("sessionCapabilities"))
         self.capabilities = {"provider": self.provider, "protocol": "acp", "protocol_version": 1,
                              "server_version": _text(_object(result.get("agentInfo")).get("version"), 40),
@@ -507,6 +524,9 @@ class KimiProvider(ProviderClient):
                              "fork": False, "send": True, "stream": True, "cancel": True,
                              "read_only_supported": False, "write": False, "scope_enforcement": "UNAVAILABLE",
                              "reason_code": "EXECUTION_ACP_SCOPE_UNENFORCED", "client_fs": False, "client_terminal": False}
+        if self.text_only:
+            self.capabilities.update(read_only_supported=True, scope_enforcement="NO_TOOLS", responses=False,
+                                     reason_code="DSH_TEXT_REVIEW_ONLY")
         self._resume_method = "session/resume" if "resume" in session_capabilities else "session/load"
         return dict(self.capabilities)
 
@@ -517,8 +537,8 @@ class KimiProvider(ProviderClient):
                 raise ProviderError("EXECUTION_PROVIDER_SESSION_INPUT_INVALID")
             native_id = native_session_id
         cwd = _path(cwd)
-        if read_only:
-            raise ProviderError("EXECUTION_ACP_READ_ONLY_UNSUPPORTED")
+        if read_only is not self.text_only:
+            raise ProviderError("DSH_TEXT_REVIEW_ONLY" if self.text_only else "EXECUTION_ACP_READ_ONLY_UNSUPPORTED")
         if type(read_only) is not bool or mode not in {"NEW", "RESUME"} or (mode == "NEW") != (native_id is None):
             raise ProviderError("EXECUTION_ACP_SESSION_MODE_UNSUPPORTED")
         params = {"cwd": cwd, "mcpServers": []}
@@ -541,19 +561,21 @@ class KimiProvider(ProviderClient):
         if result.get("cwd") is not None and _path_key(result["cwd"]) != _path_key(cwd):
             raise ProviderError("EXECUTION_PROVIDER_CWD_MISMATCH")
         with self._lock:
-            self._sessions[session_id] = {"cwd": cwd, "read_only": False}
-        return {"native_session_id": session_id, "cwd": cwd, "read_only": False,
-                "capabilities": dict(self.capabilities), "scope_enforcement": "UNAVAILABLE",
+            self._sessions[session_id] = {"cwd": cwd, "read_only": read_only}
+        return {"native_session_id": session_id, "cwd": cwd, "read_only": read_only,
+                "capabilities": dict(self.capabilities), "scope_enforcement": self.capabilities["scope_enforcement"],
                 "history_replayed": replay}
 
     def start_turn(self, native_session_id: str, text: str, cwd=None, read_only=None, *, timeout=600) -> dict:
         session = self._session(native_session_id)
-        if cwd is not None and _path_key(_path(cwd)) != _path_key(session["cwd"]) or read_only not in {None, False}:
+        if cwd is not None and _path_key(_path(cwd)) != _path_key(session["cwd"]) or read_only not in {None, self.text_only}:
             raise ProviderError("EXECUTION_PROVIDER_SCOPE_MISMATCH")
         if not isinstance(text, str) or not text:
             raise ProviderError("EXECUTION_PROVIDER_INPUT_INVALID")
         self._emit(_event("turn.started", {"status": "running"}, {"sessionId": native_session_id}))
         result = self.rpc.request("session/prompt", {"sessionId": native_session_id, "prompt": [{"type": "text", "text": text}]}, timeout=timeout)
+        if self.text_only:
+            self.rpc.flush_events(timeout=timeout)
         stop_reason = result.get("stopReason")
         status = {"end_turn": "completed", "cancelled": "interrupted", "max_tokens": "failed", "max_turn_requests": "failed", "refusal": "failed"}.get(stop_reason, "unknown")
         payload = {"status": status, "stop_reason": stop_reason if stop_reason in {"end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"} else "unknown"}
@@ -576,6 +598,23 @@ class KimiProvider(ProviderClient):
             if decision == "ALLOW_ONCE":
                 raise ProviderError("EXECUTION_PROVIDER_DECISION_INVALID")
         return {"outcome": {"outcome": "cancelled"}}
+
+
+class KimiProvider(AcpProvider):
+    provider = "KIMI_CODE"
+    request_methods = frozenset({"session/request_permission"})
+
+
+class DshTextProvider(AcpProvider):
+    provider = "DEEPSEEK_HARNESS"
+    text_only = True
+
+    def __init__(self, rpc, on_event=None):
+        from .dsh import DshTextProcess
+
+        if not isinstance(rpc, DshTextProcess):
+            raise ProviderError("DSH_TEXT_PROFILE_UNVERIFIED")
+        super().__init__(rpc, on_event)
 
 
 def provider_client(provider: str, rpc: RpcProcess, on_event=None, *, scope_verified=False, scope_proof=None) -> ProviderClient:

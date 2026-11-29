@@ -1,5 +1,21 @@
 # R4-P7 Recovery Trust Boundary Handoff
 
+### 2026-11-29 Work dispatch on Windows
+
+On a disposable Work, the installed Windows Codex and DeepSeek Harness returned
+separate receipts for two assignments sharing one versioned reference. The two
+provider timelines overlapped. Codex executed the workspace task. DSH returned
+the requested review with zero tool events. After restarting Core, a new dispatch
+resumed the original Codex session. Repeating the request returned the same run,
+with one dispatch intent and one acceptance in its journal.
+
+The native Codex question and permission flows were also exercised. An answer
+resumed its original run. A denied permission request was recorded. An output
+returned for changes required a new approved review before owner acceptance.
+Ubuntu could be woken and connected. Its current user's checked CLI locations
+and login environment contained no Claude installation; its Codex client had
+no Linux login for this trial.
+
 ### 2026-11-29 Windows profile upgrade
 
 A historical Windows profile used migration 10 for workspace storage resource

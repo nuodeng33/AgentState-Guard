@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ApiClient } from '../api/client';
 import type { DiscoverySources } from '../api/types';
+import EnvironmentSourceControls from '../pages/EnvironmentSourceControls';
 import { DiscoveryCatalog } from './DiscoveryCatalog';
 import { useI18n } from '../i18n/I18nProvider';
 
@@ -42,6 +43,7 @@ export default function ProjectConnectionCatalog({ client, disabled, onRegistere
       <option value="">{zh ? '选择环境' : 'Select environment'}</option>
       {sources?.items.map(item => <option key={item.source_id} value={item.source_id}>{item.label} · {item.source_id} · {item.state}</option>)}
     </select></label>
+    {open && source && <EnvironmentSourceControls key={source.source_id} client={client} source={source} disabled={disabled || scanning} onChanged={() => { setRefresh(value => value+1); onRegistered(); }} />}
     {open && source && <fieldset disabled={disabled || scanning}><DiscoveryCatalog key={source.source_id} client={client} source={source}
       coverage={sources?.inventory_coverage?.find(item => item.source_id === source.source_id)} visible={open} refreshKey={refresh}
       zh={zh} locale={locale} onRegistered={onRegistered} /></fieldset>}

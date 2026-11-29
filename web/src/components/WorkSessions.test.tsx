@@ -80,6 +80,25 @@ async function openSession(id = 'a') { fireEvent.click(await screen.findByRole('
 afterEach(() => { cleanup(); history.replaceState(null, '', '/'); });
 
 describe('work session management', () => {
+  it('accepts a background-startable session without a separate manual reconnect',async()=>{
+    const f=fixture();
+    const original=f.get.getMockImplementation()!;
+    f.get.mockImplementation(async path=>{
+      const result=await original(path);
+      if(path.endsWith('/sessions/a')) return {...session('a'),status:'DISCONNECTED',dispatch_readiness:{state:'CAN_START',source_kind:'WSL'}};
+      return result;
+    });
+    f.post.mockResolvedValue({run_id:'run-a',session_id:'a',revision:3});
+    render(<WorkSessions {...f.props}/>);
+    await openSession();
+    await screen.findByText('Start WSL on dispatch');
+    fireEvent.change(screen.getByLabelText('Execution input'),{target:{value:'Inspect audio'}});
+    const start=screen.getByRole('button',{name:'Start execution'}) as HTMLButtonElement;
+    await waitFor(()=>expect(start.disabled).toBe(false));
+    fireEvent.click(start);
+    await waitFor(()=>expect(f.post).toHaveBeenCalledTimes(1));
+    expect(f.post).toHaveBeenCalledWith('/api/v1/works/work-a/sessions/a/dispatch',expect.objectContaining({expected_revision:2,input:'Inspect audio'}));
+  });
   it.each(['scope-source', 'store-source', 'disabled', 'retired'])('blocks creating a session with an invalid directory/store association: %s', async kind => {
     const { props, get, post } = fixture(); const original = get.getMockImplementation()!;
     get.mockImplementation(async path => {
@@ -120,6 +139,52 @@ describe('work session management', () => {
     await waitFor(() => expect(post.mock.calls.some(([path]) => path.endsWith('/sessions'))).toBe(true));
   });
 
+  it('uses an isolated, fixed, read-only session for a verified DSH installation', async()=>{
+    const {props,get,post}=fixture(); const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.includes('/discovery/applications'))return {has_more:false,items:[{id:'dsh',provider:'DEEPSEEK_HARNESS',source_id:'local',
+        path:'C:/DeepSeek Harness.exe',status:'AVAILABLE',managed_execution:{state:'CANDIDATE'}}]};
+      return original(path);
+    });
+    render(<WorkSessions {...props} setup={{}}/>);
+    await screen.findByRole('option',{name:/DeepSeek Harness.*Text review/});
+    fireEvent.change(screen.getByLabelText('Application'),{target:{value:'dsh'}});
+    await screen.findByText(/local DSH account/);
+    expect(screen.queryByLabelText('Session store')).toBeNull();
+    expect(screen.queryByRole('radio',{name:'Continue existing'})).toBeNull();
+    expect((screen.getByLabelText('Read only') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Protected directory'),{target:{value:'scope'}});
+    const create=screen.getByRole('button',{name:'Create'});
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('Allow ASG to manage this session'));
+    fireEvent.click(create);
+    await waitFor(()=>expect(post).toHaveBeenCalledWith('/api/v1/works/work-a/sessions',expect.objectContaining({
+      application_id:'dsh',store_id:'ASG_DSH_TEXT_REVIEW',mode:'NEW',scope_id:'scope',binding_id:null,read_only:true,control_consent:true
+    })));
+    expect(get.mock.calls.some(([path])=>path.includes('/session-stores'))).toBe(false);
+  });
+  it('keeps installed observation-only tools visible while restricting managed creation to supported entries', async () => {
+    const { props,get,post }=fixture();const original=get.getMockImplementation()!;const onObserved=vi.fn();
+    get.mockImplementation(async path=>{
+      if(path.startsWith('/api/v1/discovery/applications')) return {has_more:false,items:[
+        {id:'native',provider:'CODEX',source_id:'local',path:'C:/Apps/Codex.exe',status:'AVAILABLE',instances:[]},
+        {id:'dsh',provider:'DEEPSEEK_HARNESS',source_id:'local',path:'C:/Apps/DeepSeek Harness.exe',status:'AVAILABLE',running:false,instances:[]},
+        {id:'claude',provider:'CLAUDE',source_id:'ubuntu',path:'/usr/bin/claude',status:'AVAILABLE',running:true,instances:[{agent_id:'claude-instance',pid:983}]},
+      ]};
+      if(path==='/api/v1/discovery/sources')return {items:[{source_id:'ubuntu',kind:'WSL',label:'Ubuntu',freshness:'FRESH',protection:{connected:false,running:false}}]};
+      return original(path);
+    });
+    render(<WorkSessions {...props} setup={{}} onObserved={onObserved}/>);
+    expect(await screen.findByText('DeepSeek Harness (DSH)')).toBeTruthy();
+    expect(screen.getByText('Claude Code')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Start and connect…'})).toBeTruthy();
+    expect(screen.queryByRole('option',{name:/DeepSeek|Claude Code/})).toBeNull();
+    expect(screen.getByRole('option',{name:/Codex.*C:.Apps/})).toBeTruthy();
+    fireEvent.click(screen.getByText(/Link an observed instance/));
+    fireEvent.click(screen.getByRole('button',{name:/Claude Code.*Ubuntu.*PID 983/}));
+    expect(onObserved).toHaveBeenCalledWith('claude-instance');
+    expect(post).not.toHaveBeenCalled();
+  });
   it('preserves a shared uncertain directory command when the session surface closes', async () => {
     const { props, post } = fixture(); const onChange = vi.fn();
     const command = { kind: 'register' as const, sourceId: 'local', path: '/new-project',

@@ -28,6 +28,9 @@ class ExecutionRuntime:
         self.stop_event, self.wake = threading.Event(), threading.Event()
         self.thread = None
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='asg-execution')
+        # ACP session/prompt can block until completion. Leave control workers
+        # available for cancellations, approvals, and other participants.
+        self.turn_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix='asg-turn')
         self.jobs = set()
         self.last_error = None
         self.accepting = False
@@ -71,7 +74,8 @@ class ExecutionRuntime:
                 with self.lock:
                     self.jobs.discard(key)
                 self.wake.set()
-        self.pool.submit(perform)
+        pool = self.turn_pool if function == self._dispatch else self.pool
+        pool.submit(perform)
 
     def _run(self):
         try:
@@ -164,6 +168,15 @@ class ExecutionRuntime:
         from .providers import CodexProvider, KimiProvider
         from .scope_readiness import PreparedExecution, UnixScopeProof
         identity = json.loads(session['identity_json'])
+        if session['provider'] == 'DEEPSEEK_HARNESS':
+            from .dsh import STORE, DshTextProcess
+            from .providers import DshTextProvider
+
+            if session['source_id'] != 'local' or not session['read_only'] or session['store_id'] != STORE:
+                raise WorkError('DSH_TEXT_REVIEW_ONLY', 422)
+            process = DshTextProcess(identity['entry_path'], self.domains.state_dir, session['id'],
+                                     identity['binding']['root'], on_message)
+            return DshTextProvider(process, on_event=on_message)
         prepared = self.domains.prepare_execution(identity, session['provider'])
         if not isinstance(prepared, PreparedExecution) or (
                 prepared.proof is not None and (not isinstance(prepared.proof, UnixScopeProof)
@@ -197,6 +210,8 @@ class ExecutionRuntime:
                 session = service.one('work_sessions', session_id)
                 if session['state'] != 'CONNECTING':
                     return
+                if session['reason_code'] == 'SESSION_WAKE_REQUESTED':
+                    session = service.restore_dispatch_identity(session)
                 self._validate_selection(service, session)
                 with self.lock:
                     if len(self.channels) >= 8:
@@ -226,13 +241,37 @@ class ExecutionRuntime:
                     if self.stop_event.is_set() or self.channels.get(session_id) is not channel:
                         raise WorkError('SESSION_CONNECTION_INTERRUPTED')
                     service.session_ready(session_id, native_id, generation, {**capabilities, 'send': True, 'stream': True,
-                        'responses': True, 'cancel': True, 'ownership': 'ASG_MANAGED'})
+                        'responses': capabilities.get('responses', True), 'cancel': True, 'ownership': 'ASG_MANAGED'})
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             reason = getattr(exc, 'reason_code', getattr(exc, 'code', 'SESSION_CONNECTION_FAILED'))
             with self.journal() as service:
                 service.session_state(session_id, 'UNCERTAIN' if channel and channel.get('create_dispatched') else 'UNAVAILABLE', reason)
             if channel:
                 self._close_channel(channel)
+
+    def dispatch(self, work_id, session_id, command):
+        with self.service() as service:
+            existing = service.work.receipt('run-start', [work_id, session_id], command)
+            if existing:
+                return existing
+            wake = service.prepare_dispatch(work_id, session_id, command)
+            if wake:
+                self.notify()
+                deadline = time.monotonic() + 120
+                while True:
+                    existing = service.work.receipt('run-start', [work_id, session_id], command)
+                    if existing:
+                        return existing
+                    row = service.one('work_sessions', session_id, work_id)
+                    if row['state'] == 'READY':
+                        break
+                    if row['state'] != 'CONNECTING':
+                        raise WorkError(row['reason_code'])
+                    if self.stop_event.wait(0.15) or time.monotonic() >= deadline:
+                        raise WorkError('SESSION_WAKE_TIMEOUT', 503)
+            result = service.start_run(work_id, session_id, command, _ready_revision=wake['ready_revision'] if wake else None)
+        self.notify()
+        return result
 
     @staticmethod
     def _prompt(snapshot):
@@ -243,6 +282,13 @@ class ExecutionRuntime:
                 parts.append('Dependency snapshot:\n' + task['title'] + '\n' + task['body'])
         for context in snapshot['context']:
             parts.append('Selected context ' + encoded(context['ref']) + ':\n' + context['body'])
+        for item in snapshot.get('shared_context', {}).get('items', []):
+            metadata = {key: value for key, value in item.items() if key != 'body'}
+            parts.append('Reference only (historical records do not replace the current requirement) '
+                         + encoded(metadata) + ':\n' + item['body'])
+        progress = snapshot.get('shared_context', {}).get('progress')
+        if progress:
+            parts.append('Recorded work progress at dispatch preparation:\n' + encoded(progress))
         parts.append('Current input:\n' + snapshot['input'])
         return '\n\n'.join(parts)
 
@@ -253,6 +299,11 @@ class ExecutionRuntime:
                 if run['state'] != 'QUEUED':
                     return
                 self._validate_selection(service, session)
+                snapshot = json.loads(run['input_json'])
+                if 'execution_location' in snapshot:
+                    placement = service.domains.execution_location(snapshot['identity']['binding'])
+                    if placement != snapshot['execution_location']:
+                        raise WorkError('EXECUTION_SCOPE_PLACEMENT_CHANGED')
                 with self.lock:
                     channel = self.channels.get(session_id)
                     if not channel or channel['generation'] != run['generation'] or not channel['provider']:
@@ -264,9 +315,9 @@ class ExecutionRuntime:
                         row = service.one('work_runs', run_id)
                         if row['state'] != 'QUEUED':
                             return
+                        service.verify_shared_context(row['work_id'], snapshot.get('shared_context'))
                         service.append(conn, run_id, 'DISPATCH_INTENT', {'generation': channel['generation']})
                         conn.execute("UPDATE work_runs SET state='DISPATCHING',dispatch_state='SENDING',reason_code='RUN_DISPATCHING',revision=revision+1 WHERE id=?", (run_id,))
-                snapshot = json.loads(run['input_json'])
                 result = channel['provider'].start_turn(session['native_session_id'], self._prompt(snapshot),
                     cwd=snapshot['identity']['binding']['root'], read_only=bool(session['read_only']))
                 with self.lock, service.db.transaction() as conn:
@@ -331,6 +382,13 @@ class ExecutionRuntime:
                 self._terminal(channel, payload)
                 return
             if kind == 'output.delta':
+                if channel['session']['provider'] == 'DEEPSEEK_HARNESS' and run['state'] == 'DISPATCHING':
+                    # ACP has no turn ID. A native text chunk confirms this session
+                    # received the prompt; the local send intent alone cannot.
+                    with service.db.transaction() as conn:
+                        service.append(conn, run_id, 'DISPATCH_ACCEPTED', {'native_turn_id': None})
+                        conn.execute("UPDATE work_runs SET dispatch_state='ACCEPTED',state='RUNNING',reason_code='RUN_ACCEPTED',revision=revision+1,updated_at=? WHERE id=? AND state='DISPATCHING'",
+                                     (now(), run_id))
                 text = payload.get('text', payload.get('delta', ''))
                 if not isinstance(text, str) or not text:
                     return
@@ -585,3 +643,4 @@ class ExecutionRuntime:
                 self._fail_run(run_id, 'UNCERTAIN', 'CORE_SHUTDOWN_UNCONFIRMED')
             self._close_channel(channel)
         self.pool.shutdown(wait=True, cancel_futures=True)
+        self.turn_pool.shutdown(wait=True, cancel_futures=True)

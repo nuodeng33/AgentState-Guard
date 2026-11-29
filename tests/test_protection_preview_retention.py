@@ -115,7 +115,7 @@ def test_preview_deduplicates_identical_blob_references_per_owner(tmp_path):
 @pytest.mark.parametrize("payload,reason", [
     (b"x" * (4 * 1024 * 1024 + 1), "PROTECTION_CONTENT_INVALID"),
     (b"API_KEY=sk-ant-fake-test1234567890", "PROTECTION_SENSITIVE_CONTENT_NOT_STORED"),
-])
+], ids=["oversized-content", "sensitive-content"])
 def test_retained_bytes_still_receive_limits_and_privacy_checks_before_commit(tmp_path, payload, reason):
     service = _service(tmp_path)
     try:

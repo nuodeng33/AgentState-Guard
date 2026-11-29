@@ -1,5 +1,13 @@
 # Source and cloud development
 
+## 2026-11-29 · 运行协作工作台
+
+检出 `fix/windows-native-install`，安装 Python 3.11 或 3.12 和 Node.js 22。源码开发环境使用 `python -m pip install -e ".[dev,retrieval]"`，在 `web/` 执行 `npm ci` 和 `npm run build`，回到根目录运行 `python -m agentguard ui --port 8787`。官方 Windows MSI 包含前端、本地 Core、ONNX 推理库、分词器和固定哈希的模型权重。运行时加载软件内的模型文件。
+
+在 Work 内加入已核验的会话，点选接收者并输入任务。使用多位 Agent 时为各行指定独立的受保护目录。需要语义资料时在该 Work 的「接入与共享」中启用自动共享，再预览命中的资料。会话详情可核对派发时冻结的版本和文本。协调 AI 使用「设置」里已测试的提供方，可选的分工草案仍由操作者确认。
+
+安装包验收用独立的空 Core，运行 `python scripts/check_packaged_context.py --disposable-port PORT`。脚本在该服务创建测试 Work 和成果，先检查授权前的行为，再通过正常产品接口核验模型召回的文本和版本。
+
 ## 2026-10-23：真实恢复进程终止验收
 
 ```bash

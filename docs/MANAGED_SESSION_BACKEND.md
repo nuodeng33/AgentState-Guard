@@ -1,6 +1,6 @@
 # ASG 受管会话：能力与接口
 
-2026-11-18 更新了 WSL 实测记录。较早的提供方验收见 [MANAGED_SESSION_ACCEPTANCE_20260930.md](MANAGED_SESSION_ACCEPTANCE_20260930.md)。
+2026-11-29 更新了工作台派发、后台启动与复核条件。较早的提供方验收见 [MANAGED_SESSION_ACCEPTANCE_20260930.md](MANAGED_SESSION_ACCEPTANCE_20260930.md)。
 
 ## 对象与边界
 
@@ -15,6 +15,8 @@ Work 保存要求、任务、成果与交付。`work_sessions` 绑定已核验�
 | 环境／提供方 | 实测结果 | 开放范围 |
 | --- | --- | --- |
 | Windows Codex 0.159.0 | 握手、目录沙箱、真实运行、流式输出、续接、取消、精确状态对账通过 | 已核验目录内的只读及写入运行 |
+| Windows Codex 0.171.0-alpha.13.2 | 在独立 Work 完成提问、回答、拒绝权限请求及返工。重启 Core 后从派发入口后台恢复同一会话，重复请求得到同一运行收据 | 已核验目录内的只读及写入运行 |
+| Windows DeepSeek Harness 0.2.2-rc.3 | 官方账户通过 ACP 返回文本。再次启动后恢复同一原生会话，复述上一轮回执。模型请求携带零个工具，测试目录内容保持一致 | 只读文本复核。首次接入会核验安装文件，ASG 为复核创建独立的会话存储 |
 | Docker Codex 0.147.0 | 握手通过；真实沙箱探测因 bwrap namespace 限制失败 | 保留发现和会话读取；受管运行拒绝，返回权限能力原因 |
 | Docker kimi-code 0.29.2 ACP | 握手确认 list、load、resume；没有可验证的只读／写入目录约束 | 保留发现和会话读取；受管运行返回 `EXECUTION_ACP_SCOPE_UNENFORCED` |
 | WSL Ubuntu Codex 0.164.0-alpha.11.1 | 目录隔离、网络限制和两次独立模型任务通过实测。工作接口验证了单次派发、事件顺序和文件版本 | 已核验目录的只读和写入会话。见[权限验收](phases/32-wsl-scoped-execution.md)和[运行证据](verification/NATIVE_MODEL_UPGRADE_20261029.json) |
@@ -33,6 +35,9 @@ Codex 使用所选目录的 `read-only` 或 `workspace-write` 沙箱，网络关
 | `GET/POST /sessions` | 分页查询；创建明确的程序、库、目录与授权绑定 |
 | `GET/PATCH /sessions/{id}` | 状态、能力；修改 ASG 昵称 |
 | `POST /sessions/{id}/connect` | 显式重新授权并复核身份，继续确切原生会话 |
+| `POST /sessions/{id}/dispatch` | 接受与启动运行相同的指令。根据 `dispatch_readiness` 直接发送，或在后台拉起曾获授权的原生会话后发送。可用原请求 ID 取回同一运行收据 |
+| `GET/POST /context-sharing`、`POST /context-preview` | 设置当前 Work 的资料共享，预览派发时可使用的版本化资料与进度 |
+| `POST /division-preview` | 使用已配置的协调 AI 生成可编辑分工，确认派发后才会启动运行 |
 | `POST /sessions/{id}/archive` | 归档管理记录，活动运行时拒绝；原生历史保留 |
 | `GET/POST /sessions/{id}/runs` | 分页查询；冻结输入、保存基线并排队执行 |
 | `GET /runs/{id}` | 完整或 `view=summary` 状态、原生身份、目录版本结果 |
@@ -43,7 +48,7 @@ Codex 使用所选目录的 `read-only` 或 `workspace-write` 沙箱，网络关
 | `POST /runs/{id}/artifacts` | 显式保存所选 TEXT 输出或用户编辑内容，保留来源引用 |
 | `GET/POST /submissions` | 固定要求、成果及目录版本，登记责任人 |
 | `POST /submissions/{id}/reviews` | 保存复核决定和反馈 |
-| `POST /submissions/{id}/acceptances` | 工作负责人登记验收决定和依据；旧要求不能用于当前验收 |
+| `POST /submissions/{id}/acceptances` | 对应当前要求且同一提交的最新复核通过后，负责人可登记验收决定与依据 |
 
 运行查询、事件、取消、回答及保存成果也支持既有 `/sessions/{session_id}/runs/{run_id}/…` 路径，两类路由调用同一业务入口。
 
@@ -71,7 +76,7 @@ Work 的“更多操作”按需打开会话与交付。保存输出后复用原
 
 本次输入默认附带当前要求和绑定任务。额外上下文由用户明确勾选成果版本、复核记录，或所查看运行的已保存文件版本；最多 32 项。文件差异与上下文选择共用有界版本读取。非文本、已清理、跨 Work 或其他无效引用由后端拒绝，草稿保留。继续原生会话会使用提供方原有上下文，不能据此承诺上下文已清空。
 
-Work 摘要发现要求有更新时重新读取工作内容；已有运行保留原要求快照。输入草稿保留原版本并阻止直接发送，用户确认“下一次执行采用当前要求”后方可继续。运行中的新指令只是未发送草稿，不实现自动排队或 steer；用户需等待执行结束，或请求停止并确认后再发送。提问／审批自动进入可见区域，正在编辑输入时不抢阅读位置。
+Work 摘要发现要求有更新时重新读取工作内容，已有运行保留原要求快照。输入草稿保留原版本，用户确认“下一次执行采用当前要求”后可继续。用户可以在当前会话为正在执行的任务登记下一条指令。前置运行结束后，Core 核验会话、目录、要求及资料授权，再决定能否执行。连接中断或条件改变时会保留指令供核对。提问与审批进入工作台待处理区。
 
 ## 尚未验收
 

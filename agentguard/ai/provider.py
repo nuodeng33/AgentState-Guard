@@ -6,6 +6,7 @@ Never persists API keys to disk. Never sends unsanitized config.
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -222,6 +223,45 @@ class OpenAICompatibleProvider(AIProvider):
                 raise AIProviderError("AI_MODELS_INVALID")
             models[model_id] = AIModel(id=model_id, provider=self._config.provider_name)
         return list(models.values())
+
+    def divide_work(self, instruction: str, recipients: list[dict]) -> list[dict]:
+        """A read-only draft. Recipient IDs and actual execution remain server controlled."""
+        if not self.model.strip():
+            raise AIProviderError("AI_MODEL_REQUIRED")
+        roles = [
+            {"provider": row["provider"], "read_only": row["read_only"],
+             "environment": "Windows" if row["source_id"] == "local" and os.name == "nt" else
+                            "local" if row["source_id"] == "local" else row["source_id"].split("-", 1)[0]}
+            for row in recipients
+        ]
+        payload = {
+            'model': self.model,
+            'messages': [
+                {'role': 'system', 'content': 'Divide the goal among these recipients. Respect read_only. '
+                 'Return only JSON {"instructions":["one instruction per recipient in original order"]}. '
+                 'Use the language of the goal.'},
+                {'role': 'user', 'content': json.dumps({'goal': instruction, 'recipients': roles}, ensure_ascii=False)},
+            ],
+            'max_tokens': 1600,
+        }
+        request = urllib.request.Request(self._base()+'/chat/completions', headers=self._headers(),
+                                         data=json.dumps(payload).encode(), method='POST')
+        try:
+            response = self._request_json(request)
+            draft = json.loads(response['choices'][0]['message']['content'])
+            if not isinstance(draft, dict) or set(draft) != {'instructions'}:
+                raise ValueError('Unexpected draft fields')
+            values = draft['instructions']
+            if not isinstance(values, list) or len(values) != len(recipients) or not all(
+                isinstance(value, str) and 0 < len(value.strip()) <= 4000
+                and not (self._config.api_key and self._config.api_key in value)
+                for value in values
+            ):
+                raise ValueError('Invalid instructions')
+        except (ValueError, KeyError, TypeError, IndexError) as error:
+            raise AIProviderError('COORDINATOR_INVALID_DRAFT') from error
+        return [{'session_id': recipient['session_id'], 'input': value.strip()}
+                for recipient, value in zip(recipients, values)]
 
     def analyze(self, context: dict) -> AIResult:
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

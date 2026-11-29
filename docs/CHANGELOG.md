@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-29 — Work dispatch and reviewed delivery
+
+- The Work page now lets you choose recipients, bind a task or artifact version, prepare individual assignments, and confirm one or several dispatches. Each accepted row has its own run receipt.
+- Dispatch can wake a previously authorized idle participant in the background, including its pinned WSL distribution. Identity checks and the original session's permissions still apply. Repeating the same dispatch returns the original receipt.
+- The verified Windows DeepSeek Harness build can join a Work as a text reviewer using its native account. A dedicated ACP profile exposes no model tools and keeps ASG review sessions in their own store.
+- Work-scoped sharing retrieves versioned references locally and freezes the excerpts and observed progress sent with a run. The Windows desktop build includes the quantized model, tokenizer and CPU runtime. A packaged smoke check exercises retrieval through the authenticated Work API.
+- Returning an output to an existing artifact creates its next immutable version with the new run's provenance. Owner acceptance checks the latest review for the same submission and the current requirement, and retains the ID of the approving review.
+- Schema 21 adds Work-scoped consent and review linkage. Existing decisions and old command receipts remain readable. Upgrade and live acceptance use separate database copies.
+
 ## 2026-10-15 — v0.9.0.dev0 source preview
 
 This entry brings the accumulated September workspace/core work and October fixes

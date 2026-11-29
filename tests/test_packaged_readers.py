@@ -189,7 +189,7 @@ elif tool=='rustc': print('host: x86_64-pc-windows-msvc')
 elif stage=='PyInstaller':
  required=json.loads((root/'expected-readers.json').read_text(encoding='utf-8'))
  values=[args[index+1] for index,value in enumerate(args) if value=='--add-data' and index+1<len(args)]
- if args.count('--add-data')!=4 or len(values)!=4: invalid('ADD_DATA_COUNT')
+ if args.count('--add-data')!=len(required) or len(values)!=len(required): invalid('ADD_DATA_COUNT')
  spec=Path(args[args.index('--specpath')+1])
  if not spec.is_absolute() or spec.resolve()==root.resolve(): invalid('SPEC_PATH_FIXTURE')
  expected={(root/name).resolve():name for name in required}
@@ -215,8 +215,8 @@ elif stage=='PyInstaller':
  (destination/'agentguard-sidecar.exe').write_bytes(b'new invalid archive')
 """, encoding="utf-8")
     for tool in ("python", "git", "rustc", "cargo", "npm"):
-        (tools / f"{tool}.cmd").write_text(f'@"{sys.executable}" "{driver}" {tool} %*\n')
-    env = dict(os.environ, ASG_READER_BUILD_ROOT=str(root))
+        (tools / f"{tool}.cmd").write_text(f'@"%ASG_FIXTURE_PYTHON%" "%~dp0driver.py" {tool} %*\n', encoding="ascii")
+    env = dict(os.environ, ASG_READER_BUILD_ROOT=str(root), ASG_FIXTURE_PYTHON=sys.executable)
     env["PATH"] = str(tools) + os.pathsep + env["PATH"]
     completed = subprocess.run([shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-File", str(scripts / "build-desktop.ps1"),
                                 "-Python", str(tools / "python.cmd")], cwd=root, env=env,

@@ -534,7 +534,17 @@ describe('existing edit methods', () => {
 
 
 describe('finite API response deadlines', () => {
-  it.each(['/api/v1/recovery/previews', '/api/v1/protection/scopes', '/api/v1/protection/scopes/scope-1/capture', '/api/v1/device-link/enable', '/api/v1/device-link/disable', '/api/v1/device-link/network/refresh'])('allows slow bounded I/O POST %s', async path => {
+  it('allows the Core two minutes to start an existing session without replaying the dispatch',async()=>{
+    vi.useFakeTimers();
+    try {
+      const {fetchImpl,calls}=mockFetch([()=>jsonResponse({token:'a'}),()=>new Promise(resolve=>setTimeout(()=>resolve(jsonResponse({run_id:'r'})),120000))]);
+      const pending=createApiClient(fetchImpl).post('/api/v1/works/w/sessions/s/dispatch',{}).catch(error=>error);
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(await pending).toEqual({run_id:'r'});
+      expect(calls).toHaveLength(2);
+    } finally {vi.useRealTimers();}
+  });
+  it.each(['/api/v1/works/w/division-preview', '/api/v1/recovery/previews', '/api/v1/protection/scopes', '/api/v1/protection/scopes/scope-1/capture', '/api/v1/device-link/enable', '/api/v1/device-link/disable', '/api/v1/device-link/network/refresh'])('allows slow bounded I/O POST %s', async path => {
     vi.useFakeTimers();
     try {
       const { fetchImpl, calls } = mockFetch([() => jsonResponse({ token: 'a' }), () => new Promise(resolve => setTimeout(() => resolve(jsonResponse({ status: 'READY' })), 8735))]);

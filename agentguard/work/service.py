@@ -37,6 +37,9 @@ class WorkService:
     @staticmethod
     def _command_digest(operation, target, command):
         payload = command.model_dump(mode="json", exclude={"request_id"})
+        # Pre-versioned output receipts omitted this optional field entirely.
+        if operation == "run-artifact" and payload.get("artifact_id") is None:
+            payload.pop("artifact_id", None)
         if any(
             contains_sensitive_data(value)
             for value in payload.values()

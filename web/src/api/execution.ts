@@ -11,6 +11,7 @@ export interface WorkSession {
   status: 'CREATING' | 'CONNECTING' | 'READY' | 'DISCONNECTED' | 'UNCERTAIN' | 'UNAVAILABLE' | 'ARCHIVED';
   connection_state: string; native_session_id: string | null; read_only: boolean;
   revision: number; capabilities: ManagedCapabilities; reason_code?: string | null;
+  dispatch_readiness?: { state: 'READY' | 'CAN_START' | 'UNAVAILABLE'; source_kind?: 'NATIVE' | 'WSL'; reason_code?: string | null };
 }
 
 export type RunStatus = 'PREPARING' | 'QUEUED' | 'DISPATCHING' | 'RUNNING' | 'WAITING_APPROVAL' | 'WAITING_INPUT' |
@@ -31,6 +32,7 @@ export interface ChangeReference {
 
 export interface ExecutionRun {
   id: string; session_id: string; requirement_version: number; status: RunStatus;
+  sharedContext?: SharedContext;
   input_summary: string; last_seq: number; coverage: unknown;
   change_refs: (ChangeReference | string)[]; reason_code?: string | null;
   pending_responses: PendingResponse[]; created_at: string; ended_at?: string | null;
@@ -61,6 +63,19 @@ export interface StartRunCommand {
 export type ExecutionContextRef = { kind: 'requirement' | 'artifact' | 'file' | 'review'; ref_id: string;
   version?: number; version_id?: string; file_id?: string };
 
+export type SharedContext = {
+  status: 'OFF' | 'EMPTY' | 'READY' | 'UNAVAILABLE';
+  items: { ref: { kind: ExecutionContextRef['kind'] | 'task'; ref_id: string; version?: number | null };
+    title?: string; body: string; historical?: boolean; requirement_version?: number | null; digest?: string; updated_at?: string }[];
+  progress?: { session_id: string; run_id: string; task_id?: string; state: string; updated_at: string }[];
+};
+export function readSharedContext(raw: unknown): SharedContext | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const candidate = raw as SharedContext;
+  if (!['OFF', 'EMPTY', 'READY', 'UNAVAILABLE'].includes(candidate.status) || !Array.isArray(candidate.items)) return;
+  if (candidate.items.some(item => !item || !item.ref || typeof item.ref.ref_id !== 'string' || typeof item.body !== 'string')) return;
+  return { status: candidate.status, items: candidate.items, progress: Array.isArray(candidate.progress) ? candidate.progress : [] };
+}
 export type ProtectedVersion = { id: string; files: { file_id: string; relative_path: string;
   content_digest?: string; category?: string }[]; details_included?: boolean };
 export async function readProtectionVersions(client: ApiClient, scopeId: string, ids: string[]) {
@@ -82,8 +97,20 @@ const text = (value: unknown) => typeof value === 'string' ? value : '';
 const number = (value: unknown) => Number.isSafeInteger(value) ? value as number : 0;
 const reason = (value: unknown) => typeof value === 'string' && /^[A-Z0-9_]{1,64}$/.test(value) ? value : null;
 
+export function canDispatch(session: WorkSession) {
+  const readiness = session.dispatch_readiness;
+  if (!readiness) return session.status === 'READY' && session.capabilities.send;
+  if (readiness.state === 'CAN_START') return session.status === 'DISCONNECTED' &&
+    (readiness.source_kind === 'NATIVE' || readiness.source_kind === 'WSL');
+  return readiness.state === 'READY' && session.status === 'READY' && session.capabilities.send;
+}
+
+export function dispatchEndpoint(workId: string, session: WorkSession) {
+  return executionBase(workId) + '/sessions/' + encodeURIComponent(session.id) + (session.dispatch_readiness ? '/dispatch' : '/runs');
+}
+
 export function normalizeSession(value: unknown): WorkSession {
-  const item = object(value), capabilities = object(item.capabilities);
+  const item = object(value), capabilities = object(item.capabilities), readiness = object(item.dispatch_readiness);
   const id = text(item.id ?? item.session_id);
   if (!id) throw new ApiRequestError('Invalid session record');
   const status = text(item.status ?? item.state);
@@ -92,6 +119,11 @@ export function normalizeSession(value: unknown): WorkSession {
     scope_root: text(item.scope_root), task_id: text(item.task_id) || null, native_session_id: text(item.native_session_id) || null,
     status: ['CREATING', 'CONNECTING', 'READY', 'DISCONNECTED', 'UNCERTAIN', 'UNAVAILABLE', 'ARCHIVED'].includes(status) ? status as WorkSession['status'] : 'UNAVAILABLE',
     connection_state: text(item.connection_state), read_only: item.read_only !== false,
+    dispatch_readiness: item.dispatch_readiness === undefined ? undefined : {
+      state: readiness.state === 'READY' || readiness.state === 'CAN_START' ? readiness.state : 'UNAVAILABLE',
+      source_kind: readiness.source_kind === 'NATIVE' || readiness.source_kind === 'WSL' ? readiness.source_kind : undefined,
+      reason_code: reason(readiness.reason_code),
+    },
     revision: number(item.revision), reason_code: reason(item.reason_code ?? item.reason),
     capabilities: { create: capabilities.create === true, continue: capabilities.continue === true,
       send: capabilities.send === true, stream: capabilities.stream === true, cancel: capabilities.cancel === true,
@@ -108,6 +140,7 @@ export function normalizeRun(value: unknown): ExecutionRun {
   const references = item.change_refs ?? fileResult.change_refs;
   return { id, session_id: text(item.session_id), requirement_version: number(item.requirement_version),
     status: ['PREPARING', 'QUEUED', 'DISPATCHING', 'RUNNING', 'WAITING_APPROVAL', 'WAITING_INPUT', 'CANCELLING', 'FINALIZING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'UNCERTAIN'].includes(status) ? status as RunStatus : 'UNCERTAIN',
+    sharedContext: readSharedContext(object(item.input).shared_context),
     input_summary: text(item.input_summary), last_seq: number(item.last_seq ?? item.seq),
     coverage: item.coverage ?? fileResult.coverage ?? null,
     change_refs: Array.isArray(references) ? references as ExecutionRun['change_refs'] : [],

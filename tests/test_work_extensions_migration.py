@@ -13,6 +13,27 @@ from agentguard.work.models import CreateWork
 from agentguard.work.service import WorkService
 
 
+def test_schema21_keeps_prior_acceptance_and_receipt_without_fabricating_an_approval(tmp_path):
+    path = tmp_path / 'upgrade.db'
+    with sqlite3.connect(path) as conn:
+        conn.execute('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT,applied_at TEXT,checksum TEXT,duration_ms INTEGER)')
+        engine = MigrationEngine(path)
+        assert not engine.migrate(conn, target=20)['errors']
+        db = StateDB(path)
+        db._conn = conn
+        command = CreateWork(request_id=uuid4(), title='Legacy Work', owner='Owner', requirement='Old brief')
+        receipt = WorkService(db).create(command)
+        legacy = ('accept', receipt['work_id'], 'submission', 'Owner', 'ACCEPTED', 'Before review gate', 'then')
+        conn.execute('INSERT INTO work_acceptances VALUES (?,?,?,?,?,?,?)', legacy)
+        conn.commit()
+        assert not engine.migrate(conn)['errors']
+        assert conn.execute('SELECT * FROM work_acceptances').fetchone() == (*legacy, None)
+        assert WorkService(db).create(command) == receipt
+        assert not ExecutionService(db, None).context_sharing(receipt['work_id'])['enabled']
+        assert not engine.rollback(conn, 20)['errors']
+        assert conn.execute('SELECT * FROM work_acceptances').fetchone() == legacy
+
+
 def test_schema19_to20_keeps_every_old_table_row_and_ledger_hash(tmp_path):
     path = tmp_path / 'migration-copy.db'
     connection = sqlite3.connect(path)
@@ -34,7 +55,7 @@ def test_schema19_to20_keeps_every_old_table_row_and_ledger_hash(tmp_path):
         return sorted(json.dumps(list(row), sort_keys=True, default=str) for row in connection.execute('SELECT * FROM "' + table.replace('"', '""') + '"'))
     before = {name: rows(name) for name in tables}
     old_migrations = connection.execute('SELECT * FROM schema_migrations ORDER BY version').fetchall()
-    result = engine.migrate(connection)
+    result = engine.migrate(connection, target=20)
     assert result['errors'] == [] and len(result['applied']) == 1
     assert engine.current_version(connection) == 20
     assert {name: rows(name) for name in tables} == before

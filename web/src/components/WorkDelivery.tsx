@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiActionError, ApiRequestError, type ApiClient } from '../api/client';
 import { executionBase, normalizeRunEvent, runIsActive, type ExecutionPage, type ProtectionScope, type RunEvent } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
@@ -10,13 +10,13 @@ type Artifact = { id: string; title: string; version: number; requirement_versio
 type ArtifactRef = WorkArtifactRef;
 type FileRef = { scope_id: string; version_id: string };
 type Review = { id: string; decision: 'APPROVED' | 'CHANGES_REQUESTED'; body: string; reviewer: string; created_at: string };
-type Acceptance = { id: string; decision: 'ACCEPTED' | 'REJECTED'; basis: string; owner: string; created_at: string };
+type Acceptance = { id: string; decision: 'ACCEPTED' | 'REJECTED'; basis: string; owner: string; created_at: string; approved_review_id?: string | null };
 type Submission = { id: string; requirement_version: number; run_id: string | null; responsibility: string;
   refs: { artifacts: ArtifactRef[]; files: FileRef[] }; current_requirement: boolean;
   reviews: Review[]; acceptances: Acceptance[]; created_at?: string };
 type DirectoryVersion = { id: string; scope_id: string; created_at: string; available: boolean | number;
   metadata_available: boolean | number; history_status?: string };
-type Draft = { title: string; mode: 'original' | 'edited'; body: string; eventSeqs: number[];
+type Draft = { title: string; revisesArtifact?: string; mode: 'original' | 'edited'; body: string; eventSeqs: number[];
   artifactRefs: ArtifactRef[]; fileRefs: FileRef[]; responsibility: string; includeRun: boolean };
 type DecisionDraft = { reviewer: string; reviewBody: string; reviewDecision: Review['decision'];
   acceptanceOwner: string; basis: string; acceptanceDecision: Acceptance['decision'] };
@@ -70,10 +70,20 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
   const context = useRef(''); context.current = `${draftKey}:${selectedId ?? ''}`;
   const textEvents = outputEvents.filter(event => event.kind === 'TEXT' && typeof event.payload.text === 'string');
   const selected = submissions.find(item => item.id === selectedId);
+  const versionTargets = useMemo(() => {
+    const latest = new Map<string, Artifact>();
+    for (const artifact of artifacts) {
+      if ((latest.get(artifact.id)?.version ?? 0) < artifact.version) latest.set(artifact.id, artifact);
+    }
+    return latest;
+  }, [artifacts]);
   const current = Boolean(selected?.current_requirement && selected.requirement_version === requirementVersion);
+  const reviewed = selected?.reviews[selected.reviews.length - 1]?.decision === 'APPROVED';
+  const needsReview = decision.acceptanceDecision === 'ACCEPTED' && !reviewed;
   const runReady = Boolean(output && !runIsActive(output.run.status) && output.run.requirement_version === requirementVersion);
   const safeError = (err: unknown) => {
     const reason = err instanceof ApiActionError || err instanceof ApiRequestError ? code(err.reasonCode) : '';
+    if (reason === 'SUBMISSION_APPROVED_REVIEW_REQUIRED') return label('The latest review must approve this submission; reload the record.', '这份提交的最近一次复核尚未通过，请刷新记录。');
     return `${label('The action was not confirmed. Your draft is preserved.', '操作尚未确认，草稿已保留。')}${reason ? ` ${reason}` : ''}`;
   };
   function updateDraft(values: Partial<Draft>) {
@@ -186,6 +196,7 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
       draft.mode === 'original' && (!draft.eventSeqs.length || draft.eventSeqs.some(seq => !textEvents.some(item => item.seq === seq))) ||
       draft.mode === 'edited' && (!draft.body.trim() || !textEvents.length)) return;
     const fields = { expected_revision: revisionRef.current, title: draft.title,
+      ...(draft.revisesArtifact ? { artifact_id: draft.revisesArtifact } : {}),
       ...(draft.mode === 'original' ? { event_seqs: [...draft.eventSeqs].sort((a, b) => a - b) } : { body: draft.body,
         ...(draft.eventSeqs.length ? { event_seqs: [...draft.eventSeqs].sort((a, b) => a - b) } : {}) }) };
     void perform(`${draftKey}:save-output`, fields,
@@ -233,7 +244,7 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
     });
   }
   function accept(event: FormEvent) {
-    event.preventDefault(); if (!selected || !current || decision.acceptanceOwner !== owner || !decision.basis.trim()) return;
+    event.preventDefault(); if (!selected || !current || needsReview || decision.acceptanceOwner !== owner || !decision.basis.trim()) return;
     const target = selected.id;
     void perform(`${workId}:delivery:${target}:acceptance`, { expected_revision: revisionRef.current,
       decision: decision.acceptanceDecision, owner: decision.acceptanceOwner, basis: decision.basis },
@@ -266,6 +277,15 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
           <button type="button" onClick={() => onOpenRequirement(output.run.requirement_version)}>{label('Requirement', '要求')} v{output.run.requirement_version}</button>
           {outputUnavailable && <p>{label('Execution output unavailable', '执行输出不可用')}</p>}
           {output.omitted > 0 && outputMore && <p>{label('Earlier recorded entries are not fully loaded', '更早的记录尚未全部载入')} · {output.omitted}</p>}
+          {artifacts.length > 0 && <label>{label('Save output to', '将输出保存为')}<select value={draft.revisesArtifact || ''}
+            onChange={event => {
+              const id = event.target.value;
+              updateDraft({ revisesArtifact: id, title: versionTargets.get(id)?.title || draft.title });
+            }}>
+            <option value="">{label('New artifact', '新成果')}</option>
+            {Array.from(versionTargets.values()).map(a =>
+              <option key={a.id} value={a.id}>{a.title} · v{a.version + 1}</option>)}
+          </select></label>}
           <label>{label('Artifact title', '成果标题')}<input required maxLength={200} value={draft.title} onChange={event => updateDraft({ title: event.target.value })} /></label>
           <fieldset className="work-delivery-modes"><legend>{label('Output source', '输出来源')}</legend>
             <label><input type="radio" name={`output-source-${workId}`} checked={draft.mode === 'original'} onChange={() => updateDraft({ mode: 'original' })} />{label('Original output', '原始输出')}</label>
@@ -338,8 +358,16 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
           <h4>{label('Owner acceptance', '负责人验收')}</h4>
           {!current && <p>{label('Historical submission. Acceptance is unavailable for the current requirement.', '历史交付无法用于当前要求验收。')}</p>}
           {!selected.acceptances.length && <p>{label('No acceptance decisions', '暂无验收决定')}</p>}
-          {selected.acceptances.map((item, index) => <div className="work-delivery-decision" key={item.id}><strong>{!current || index < selected.acceptances.length - 1 ? `${label('Historical', '历史记录')} · ` : ''}{item.decision === 'ACCEPTED' ? label('Accepted', '已验收') : label('Rejected', '已拒绝')} · {item.owner}</strong><p>{item.basis}</p><small>{item.created_at}</small></div>)}
-          <form onSubmit={accept}><fieldset className="work-delivery-fields" disabled={busy}><label>{label('Acceptance owner', '验收负责人')}<input required maxLength={120} value={decision.acceptanceOwner} onChange={event => updateDecision({ acceptanceOwner: event.target.value })} /></label><label>{label('Acceptance decision', '验收决定')}<select value={decision.acceptanceDecision} onChange={event => updateDecision({ acceptanceDecision: event.target.value as Acceptance['decision'] })}><option value="REJECTED">{label('Reject', '拒绝')}</option><option value="ACCEPTED">{label('Accept', '验收通过')}</option></select></label><label>{label('Acceptance basis', '验收依据')}<textarea required rows={4} maxLength={65536} value={decision.basis} onChange={event => updateDecision({ basis: event.target.value })} /></label><button disabled={busy || !current || decision.acceptanceOwner !== owner || !decision.basis.trim()}>{label('Record acceptance', '记录验收')}</button></fieldset></form>
+          {selected.acceptances.map((item, index) => {
+            const approval = selected.reviews.find(review => review.id === item.approved_review_id);
+            return <div className="work-delivery-decision" key={item.id}>
+              <strong>{!current || index < selected.acceptances.length - 1 ? `${label('Historical', '历史记录')} · ` : ''}{item.decision === 'ACCEPTED' ? label('Accepted', '已验收') : label('Rejected', '已拒绝')} · {item.owner}</strong>
+              <p>{item.basis}</p><small>{item.created_at}</small>
+              {approval && <small>{label('Approved review', '复核依据')} · {approval.reviewer} · {approval.created_at}</small>}
+            </div>;
+          })}
+          {!reviewed && <p>{label('This submission needs an approved review before acceptance.', '请先记录这份提交的复核结果，通过后可登记验收。')}</p>}
+          <form onSubmit={accept}><fieldset className="work-delivery-fields" disabled={busy}><label>{label('Acceptance owner', '验收负责人')}<input required maxLength={120} value={decision.acceptanceOwner} onChange={event => updateDecision({ acceptanceOwner: event.target.value })} /></label><label>{label('Acceptance decision', '验收决定')}<select value={decision.acceptanceDecision} onChange={event => updateDecision({ acceptanceDecision: event.target.value as Acceptance['decision'] })}><option value="REJECTED">{label('Reject', '拒绝')}</option><option value="ACCEPTED">{label('Accept', '验收通过')}</option></select></label><label>{label('Acceptance basis', '验收依据')}<textarea required rows={4} maxLength={65536} value={decision.basis} onChange={event => updateDecision({ basis: event.target.value })} /></label><button disabled={busy || !current || needsReview || decision.acceptanceOwner !== owner || !decision.basis.trim()}>{label('Record acceptance', '记录验收')}</button></fieldset></form>
         </section>}
       </>}
     </div>

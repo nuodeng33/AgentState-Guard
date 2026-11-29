@@ -101,7 +101,10 @@ class ConnectionFailure extends ApiRequestError {}
 type JsonResponse = { response: Response; body: unknown };
 const REQUEST_TIMEOUT_MS = 5000;
 const IO_POST_TIMEOUT_MS = 60000;
-const IO_POST_PATH = /^\/api\/v1\/(?:recovery\/previews|protection\/scopes(?:\/[^/?#]+\/capture)?|device-link\/(?:enable|disable|network\/refresh))$/;
+const IO_POST_PATH = /^\/api\/v1\/(?:recovery\/previews|protection\/scopes(?:\/[^/?#]+\/capture)?|device-link\/(?:enable|disable|network\/refresh)|works\/[^/?#]+\/division-preview)$/;
+const DISPATCH_PATH = /^\/api\/v1\/works\/[^/?#]+\/sessions\/[^/?#]+\/dispatch$/;
+// The Core can wait up to 120 seconds for a previously authorized environment.
+const DISPATCH_TIMEOUT_MS = 135000;
 const BOOTSTRAP_BUDGET_MS = 12000;
 
 export function createApiClient(
@@ -244,7 +247,8 @@ export function createApiClient(
           'X-Session-Token': sessionToken,
         },
         body: JSON.stringify(body),
-      }, method === 'POST' && IO_POST_PATH.test(path) ? IO_POST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+      }, method === 'POST' && DISPATCH_PATH.test(path) ? DISPATCH_TIMEOUT_MS :
+        method === 'POST' && IO_POST_PATH.test(path) ? IO_POST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     } catch (error) {
       if (error instanceof ApiRequestError) throw error;
       throw new ApiRequestError('API unreachable');

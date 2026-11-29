@@ -2,6 +2,16 @@
 
 Local-first environment state guard for AI development environments.
 
+## 2026-11-29 · Work 协作开发预览
+
+从 Work 首页选择任务或固定成果版本，点名一个执行会话，或给不同目录中的多个会话分派工作。可编辑每人的指令，查看接收者、读写权限与资料后确认派发。已配置的协调 AI 可以起草分工。每条指令有独立回执，待回答、执行进展与交付记录仍属于同一项 Work。
+
+已授权的本机或 WSL 会话断开后，可在成员列表里直接派发。Core 在后台恢复原会话，核验工作目录后发送指令。首次接入时选择程序、会话库和目录，并确认权限。Windows Codex 可执行目录任务，已核验的 Windows DeepSeek Harness 可用自己的登录账户复核派给它的文本。
+
+在工作内启用「资料共享」后，桌面 Core 用随包的 BGE 中文模型在本机检索相关版本，再把选中的片段与进度放入该次运行的输入快照。返工输出可保存为原成果的新版本。负责人验收时，Core 检查同一份提交的最新复核是否通过。
+
+当前源码分支为 `fix/windows-native-install`。[运行与开发说明](docs/DEVELOPMENT.md) · [版本记录](docs/CHANGELOG.md) · [Windows 构建与 MSI](https://github.com/nuodeng33/AgentState-Guard/actions/workflows/desktop-windows.yml?query=branch%3Afix%2Fwindows-native-install)
+
 ## Development update · 2026-10-15
 
 **v0.9.0.dev0 remains a development preview.** ASG now adds a Work-centered

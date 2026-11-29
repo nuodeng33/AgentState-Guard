@@ -103,6 +103,9 @@ class PendingInstructionMixin:
         contexts, pinned = self._contexts(work_id, [ContextRef.model_validate(ref) for ref in resolved])
         snapshot = {'input': command.input, 'context_refs': refs, 'resolved_context_refs': resolved,
                     'contexts': contexts, 'semantics': semantics, 'context_version_ids': pinned}
+        shared = self.shared_context(work_id, command)
+        if shared['status'] != 'OFF':
+            snapshot['shared_context'] = shared
         reject_sensitive(snapshot)
         if len(encoded(snapshot).encode()) > MAX_EVENT:
             raise WorkError('EXECUTION_CONTEXT_TOO_LARGE', 422)
@@ -111,6 +114,7 @@ class PendingInstructionMixin:
             current = self.one('work_sessions', session_id, work_id)
             if current['revision'] != command.expected_revision or current['state'] != 'READY':
                 raise WorkError('SESSION_REVISION_CONFLICT')
+            self.verify_shared_context(work_id, shared)
             latest, _ = self._pending_semantics(current, command.requirement_version, refs)
             if latest != semantics:
                 raise WorkError('PENDING_CONTEXT_CHANGED')

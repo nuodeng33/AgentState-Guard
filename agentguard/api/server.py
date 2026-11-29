@@ -553,7 +553,7 @@ def create_app(
 
     execution = ExecutionRuntime(db_path, domains, catalog_context, protection)
     app.state.execution = execution
-    app.include_router(execution_router(execution))
+    app.include_router(execution_router(execution, lambda: _ai_provider))
     app.include_router(delivery_router(execution))
     protection.discovery_refresh = _refresh_product_discovery
     protection.background_discovery = product_startup_discovery

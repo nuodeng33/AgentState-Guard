@@ -31,7 +31,7 @@ try {
     $sourceStatus = @(Invoke-Checked git @('status', '--porcelain', '--untracked-files=normal'))
     $dirty = $sourceStatus.Count -gt 0
     if ($Release -and $dirty) { throw 'Release packaging requires a clean source tree' }
-    Invoke-Checked $Python @('-c', 'import agentguard, PyInstaller')
+    Invoke-Checked $Python @('-c', 'import agentguard, PyInstaller, onnxruntime, tokenizers')
     $rustInfo = Invoke-Checked rustc @('-vV')
     $triple = (($rustInfo | Select-String '^host: ').Line -replace '^host: ', '').Trim()
     if ($triple -ne 'x86_64-pc-windows-msvc') {
@@ -59,7 +59,7 @@ try {
             '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--noconsole',
             '--name', 'agentguard-sidecar', '--distpath', "$buildRoot\dist",
             '--workpath', "$buildRoot\work", '--specpath', $buildRoot,
-            '--paths', $root, '--collect-data', 'agentguard'
+            '--paths', $root, '--collect-data', 'agentguard', '--collect-all', 'onnxruntime', '--hidden-import', 'tokenizers'
         )
         foreach ($reader in @(
             'agentguard/discovery/application_probe.py',

@@ -135,8 +135,25 @@ describe('local Work delivery', () => {
     expect(post.mock.calls.some(([path]) => path.includes('/acceptances'))).toBe(false);
   });
 
-  it('keeps review approval separate from an owner acceptance decision', async () => {
+  it('requires an approved latest review for acceptance and keeps rejection available', async () => {
     const { props, post } = fixture(); render(<WorkDelivery {...props} />); await openRecord();
+    fireEvent.change(screen.getByLabelText('Acceptance owner'), { target: { value: 'Owner' } });
+    fireEvent.change(screen.getByLabelText('Acceptance basis'), { target: { value: 'Reviewed evidence' } });
+    fireEvent.change(screen.getByLabelText('Acceptance decision'), { target: { value: 'ACCEPTED' } });
+    expect((screen.getByRole('button', { name: 'Record acceptance' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Acceptance decision'), { target: { value: 'REJECTED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record acceptance' }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0][1]).toMatchObject({ decision: 'REJECTED' });
+  });
+
+  it('keeps review approval separate from an owner acceptance decision', async () => {
+    const { props, post, get } = fixture(); render(<WorkDelivery {...props} />); await openRecord();
+    const initialGet = get.getMockImplementation()!;
+    get.mockImplementation(path => path.includes('/submissions?') ? Promise.resolve({
+      items: [{ ...submission(), reviews: [{ id: 'review-ok', decision: 'APPROVED', body: 'Checked against requirement v3',
+        reviewer: 'Reviewer', created_at: 'today' }] }], has_more: false,
+    }) : initialGet(path));
     fireEvent.change(screen.getByLabelText('Reviewer'), { target: { value: 'Reviewer' } });
     fireEvent.change(screen.getByLabelText('Review decision'), { target: { value: 'APPROVED' } });
     fireEvent.change(screen.getByLabelText('Feedback'), { target: { value: 'Checked against requirement v3' } });

@@ -20,6 +20,17 @@ class CreateSession(Command):
     control_consent: Literal[True]
 
 
+class WorkSharing(Command):
+    expected_revision: int = Field(strict=True, ge=1)
+    enabled: bool = Field(strict=True)
+
+
+class DivisionRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    instruction: str = Field(min_length=1, max_length=4000)
+    session_ids: list[UUID] = Field(min_length=1, max_length=8)
+
+
 class ContextRef(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: Literal['requirement', 'artifact', 'file', 'review']
@@ -27,6 +38,13 @@ class ContextRef(BaseModel):
     version: int | None = Field(default=None, strict=True, ge=1)
     version_id: str | None = Field(default=None, max_length=96)
     file_id: str | None = Field(default=None, max_length=96)
+
+
+class ContextPreview(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    input: str = Field(min_length=1, max_length=65536)
+    requirement_version: int = Field(strict=True, ge=1)
+    context_refs: list[ContextRef] = Field(default_factory=list, max_length=32)
 
 
 class StartRun(Command):

@@ -103,6 +103,42 @@ def _safe_root(raw: object) -> Path:
     return path
 
 
+def _execution_location(root: Path) -> dict:
+    """Describe physical placement only where ancestry and mount semantics are known."""
+    root = root.resolve(strict=True)
+    if os.name == 'nt':
+        import ctypes
+        if not re.fullmatch(r'[A-Za-z]:', root.drive) or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3:
+            return {}
+        kind = 'LOCAL_DRIVE'
+    else:
+        # A bind mount (including one below the candidate), drvfs or a shared
+        # mount cannot establish independence between the host and a WSL tree.
+        try:
+            with open('/proc/self/mountinfo', 'rb') as stream:
+                raw = stream.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                return {}
+            base_fs = None
+            for line in raw.decode().splitlines():
+                before, after = line.split(' - ', 1)
+                values = before.split()
+                point = Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), values[4]))
+                if point == Path('/'):
+                    base_fs = after.split()[0] if values[3] == '/' else None
+                elif root.is_relative_to(point) or point.is_relative_to(root):
+                    return {}
+            if base_fs not in {'ext4', 'xfs', 'btrfs'}:
+                return {}
+        except (OSError, ValueError, IndexError, UnicodeError):
+            return {}
+        kind = 'LOCAL_FS'
+    chain = [_identity(path) for path in (root, *root.parents)]
+    if not all(item['ino'] for item in chain):
+        return {}
+    return {'kind': kind, 'chain': chain}
+
+
 def _identity(root: Path) -> dict:
     info = root.lstat()
     return {'dev': int(info.st_dev), 'ino': int(info.st_ino)}
@@ -926,6 +962,8 @@ def handle(request: dict) -> dict:
         root = _safe_root(request.get('root'))
         return {'root': str(root), 'identity': _identity(root)}
     root = _verify_root(request)
+    if action == 'execution_location':
+        return _execution_location(root)
     if action == 'scan':
         return _scan(root)
     if action == 'fingerprint':

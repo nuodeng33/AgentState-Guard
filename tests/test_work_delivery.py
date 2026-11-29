@@ -70,9 +70,16 @@ def test_output_promotion_submission_review_acceptance_and_changed_requirement(s
         with pytest.raises(WorkError, match='CONTEXT_NOT_IN_WORK'):
             service._contexts(str(uuid4()), [ref])
         accept_command = AcceptSubmission(request_id=uuid4(), expected_revision=review['revision'], decision='ACCEPTED', basis='Inspected fixed version', owner='Owner')
+        with pytest.raises(WorkError, match='SUBMISSION_APPROVED_REVIEW_REQUIRED'):
+            delivery.decide(work_id, submission['submission_id'], accept_command, acceptance=True)
+        approved = delivery.decide(work_id, submission['submission_id'], ReviewSubmission(request_id=uuid4(),
+            expected_revision=review['revision'], decision='APPROVED', reviewer='Reviewer', body='Verified again'))
+        accept_command = accept_command.model_copy(update={'expected_revision': approved['revision']})
         acceptance = delivery.decide(work_id, submission['submission_id'], accept_command, acceptance=True)
         assert delivery.decide(work_id, submission['submission_id'], accept_command, acceptance=True) == acceptance
-        assert delivery.submissions(work_id)['items'][0]['acceptances'][0]['decision'] == 'ACCEPTED'
+        record = delivery.submissions(work_id)['items'][0]['acceptances'][0]
+        assert record['decision'] == 'ACCEPTED'
+        assert record['approved_review_id'] == approved['review_id']
         dependency = service.conn.execute("SELECT 1 FROM protection_version_dependencies WHERE owner_kind='submission' AND owner_id=? AND version_id=?",
                                           (submission['submission_id'], run['file_result']['version_id'])).fetchone()
         assert dependency
@@ -83,6 +90,36 @@ def test_output_promotion_submission_review_acceptance_and_changed_requirement(s
         with pytest.raises(WorkError, match='WORK_REQUIREMENT_CHANGED'):
             delivery.decide(work_id, submission['submission_id'], AcceptSubmission(request_id=uuid4(), expected_revision=revision,
                 decision='ACCEPTED', basis='Should be refused', owner='Owner'), acceptance=True)
+
+
+def test_acceptance_uses_latest_review_of_exact_submission(setup):
+    work_id = setup['work_id']
+    with setup['runtime'].service() as service:
+        delivery = DeliveryService(service)
+        manual = service.work.save_artifact(work_id, SaveArtifact(request_id=uuid4(), expected_revision=1,
+            requirement_version=1, title='Cut', body='First cut'))
+        def submit():
+            return delivery.submit(work_id, CreateSubmission(request_id=uuid4(),
+                expected_revision=service.work.get(work_id)['revision'], requirement_version=1, responsibility='Author',
+                artifact_refs=[{'artifact_id': manual['artifact_id'], 'version': 1}]))['submission_id']
+        def review(target, decision):
+            return delivery.decide(work_id, target, ReviewSubmission(request_id=uuid4(),
+                expected_revision=service.work.get(work_id)['revision'], decision=decision, reviewer='Reviewer', body='Feedback'))
+        def accept(target):
+            return delivery.decide(work_id, target, AcceptSubmission(request_id=uuid4(),
+                expected_revision=service.work.get(work_id)['revision'], decision='ACCEPTED', owner='Owner', basis='Verified'), acceptance=True)
+        first = submit()
+        with pytest.raises(WorkError, match='SUBMISSION_APPROVED_REVIEW_REQUIRED'):
+            accept(first)
+        review(first, 'APPROVED')
+        review(first, 'CHANGES_REQUESTED')
+        with pytest.raises(WorkError, match='SUBMISSION_APPROVED_REVIEW_REQUIRED'):
+            accept(first)
+        review(first, 'APPROVED')
+        second = submit()
+        with pytest.raises(WorkError, match='SUBMISSION_APPROVED_REVIEW_REQUIRED'):
+            accept(second)
+        assert len(delivery.submissions(work_id)['items'][0]['acceptances']) == 0
 
 
 def test_user_edited_output_and_manual_artifact_are_distinct(setup):
@@ -100,6 +137,13 @@ def test_user_edited_output_and_manual_artifact_are_distinct(setup):
         manual_artifact = service.work.artifact(setup['work_id'], manual['artifact_id'], 1)
         assert manual_artifact['source'] == 'MANUAL'
         assert manual_artifact['source_session_id'] is None
+        revision = SaveRunArtifact(request_id=uuid4(), expected_revision=manual['revision'],
+                                   artifact_id=manual['artifact_id'], title='Revised human note')
+        updated = delivery.save_output(setup['work_id'], session['id'], run_id, revision)
+        assert updated['artifact_id'] == manual['artifact_id'] and updated['version'] == 2
+        assert delivery.save_output(setup['work_id'], session['id'], run_id, revision) == updated
+        assert service.work.artifact(setup['work_id'], manual['artifact_id'], 1)['source'] == 'MANUAL'
+        assert service.work.artifact(setup['work_id'], manual['artifact_id'], 2)['source_run_id'] == run_id
 
 
 def test_unresolved_or_cross_work_source_keeps_the_artifact_readable(setup):

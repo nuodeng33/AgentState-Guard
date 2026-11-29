@@ -152,6 +152,7 @@ def _rpc_for_proof(proof):
                 "activePermissionProfile": {"id": params["permissions"], "extends": ":read-only"},
                 "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"]}
     return FakeRpc({"initialize": {"userAgent": "asg/" + proof.version, "platformFamily": "unix", "platformOs": "linux"},
+                    "experimentalFeature/list": {"data": []},
                     "config/read": {"config": {"default_permissions": proof.profile(True), "permissions": profiles(proof.challenge),
                         "features": dict.fromkeys(("apps", "multi_agent", "remote_control", "remote_plugin"), False),
                         "web_search": "disabled", "mcp_servers": {"foreign": {"enabled": True}}}},

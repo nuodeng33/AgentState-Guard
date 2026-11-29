@@ -7,12 +7,13 @@ import hashlib
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 from agentguard.core.sanitizer import contains_sensitive_data, sanitize_text
 from agentguard.discovery.catalog import record_sessions
 from agentguard.evidence.ledger import EvidenceLedger, verify_ledger
 from agentguard.evidence.models import EventFamily, EventType, EvidenceEvent
+from agentguard.recovery.scope_concurrency import active_run_conflict, conflict_reason
 from agentguard.work.service import WorkError, WorkService
 
 ACTIVE = ('QUEUED', 'DISPATCHING', 'RUNNING', 'WAITING_APPROVAL', 'WAITING_INPUT', 'CANCELLING', 'FINALIZING', 'UNCERTAIN')
@@ -94,25 +95,40 @@ class ExecutionService(PendingInstructionMixin):
     def validate_selection(self, application_id, store_id, scope_id, *, expected=None):
         application = self.conn.execute('SELECT source_id,path,metadata_json FROM discovery_applications WHERE id=?',
                                         (application_id,)).fetchone()
-        store = self.conn.execute('SELECT source_id,provider,path,metadata_json FROM discovery_session_stores WHERE id=?',
-                                  (store_id,)).fetchone()
-        if not application or not store:
+        from . import dsh
+
+        if not application:
             raise WorkError('EXECUTION_SELECTION_NOT_FOUND', 404)
         source_id = self.catalog.resolve(application[0])
-        if source_id != self.catalog.resolve(store[0]):
-            raise WorkError('EXECUTION_SOURCE_MISMATCH', 422)
         self.catalog._source(source_id)
         metadata = json.loads(application[2])
-        if metadata.get('provider') not in {'CODEX', 'KIMI_CODE'} or metadata['provider'] != store[1]:
-            raise WorkError('EXECUTION_PROVIDER_UNSUPPORTED', 422)
+        provider = metadata.get('provider')
+        if provider == dsh.PROVIDER:
+            if source_id != 'local' or store_id != dsh.STORE:
+                raise WorkError('DSH_ASG_STORE_REQUIRED', 422)
+            try:
+                dsh.verified_program(application[1])
+            except (OSError, RuntimeError) as exc:
+                raise WorkError('DSH_TEXT_PROFILE_UNVERIFIED', 422) from exc
+            store_identity, store_path = dsh.STORE, dsh.STORE
+        else:
+            store = self.conn.execute('SELECT source_id,provider,path,metadata_json FROM discovery_session_stores WHERE id=?',
+                                      (store_id,)).fetchone()
+            if not store:
+                raise WorkError('EXECUTION_SELECTION_NOT_FOUND', 404)
+            if source_id != self.catalog.resolve(store[0]):
+                raise WorkError('EXECUTION_SOURCE_MISMATCH', 422)
+            if provider not in {'CODEX', 'KIMI_CODE'} or provider != store[1]:
+                raise WorkError('EXECUTION_PROVIDER_UNSUPPORTED', 422)
+            observed_store = self.domains.discovery_query(source_id, {'action': 'inspect_session_store', 'provider': provider, 'path': store[2]})
+            if (observed_store.get('status') not in {'AVAILABLE', 'EMPTY', 'DEGRADED'} or
+                    not observed_store.get('identity') or observed_store['identity'] != json.loads(store[3]).get('identity')):
+                raise WorkError('EXECUTION_STORE_IDENTITY_CHANGED')
+            store_identity, store_path = observed_store['identity'], store[2]
         entry = self.domains.discovery_query(source_id, {'action': 'application_entry', 'path': application[1]})
         if entry.get('status') != 'AVAILABLE' or not entry.get('identity') or entry['identity'] != metadata.get('identity'):
             raise WorkError('EXECUTION_PROGRAM_IDENTITY_CHANGED')
-        observed_store = self.domains.discovery_query(source_id, {'action': 'inspect_session_store', 'provider': store[1], 'path': store[2]})
-        store_metadata = json.loads(store[3])
-        if (observed_store.get('status') not in {'AVAILABLE', 'EMPTY', 'DEGRADED'} or
-                not observed_store.get('identity') or observed_store['identity'] != store_metadata.get('identity')):
-            raise WorkError('EXECUTION_STORE_IDENTITY_CHANGED')
+
         scope = self.protection.scope(scope_id)
         if self.catalog.resolve(scope['source_id']) != source_id or not scope['enabled']:
             raise WorkError('EXECUTION_SCOPE_UNAVAILABLE')
@@ -121,17 +137,20 @@ class ExecutionService(PendingInstructionMixin):
         if validated['identity'] != binding['identity']:
             raise WorkError('WORKSPACE_ROOT_IDENTITY_CHANGED')
         identity = {'application': entry['identity'], 'entry_path': entry['entry_path'],
-                    'store': observed_store['identity'], 'store_path': store[2],
+                    'store': store_identity, 'store_path': store_path,
                     'scope': scope['identity_digest'], 'binding': validated}
         if expected and expected != identity:
             raise WorkError('EXECUTION_IDENTITY_CHANGED')
-        return {'provider': store[1], 'source_id': source_id, 'identity': identity, 'scope': scope}
+        return {'provider': provider, 'source_id': source_id, 'identity': identity, 'scope': scope}
 
     def create_session(self, work_id, command):
         previous = self.work.receipt('session-create', work_id, command)
         if previous is not None:
             return previous
         selected = self.validate_selection(command.application_id, command.store_id, command.scope_id)
+        if selected['provider'] == 'DEEPSEEK_HARNESS' and (
+                not command.read_only or command.mode != 'NEW' or command.binding_id is not None):
+            raise WorkError('DSH_TEXT_REVIEW_ONLY', 422)
         native_id = None
         if command.mode != 'NEW':
             if not command.binding_id:
@@ -181,8 +200,31 @@ class ExecutionService(PendingInstructionMixin):
         row = self.one('work_sessions', session_id, work_id)
         return self._session_public(row)
 
-    @staticmethod
-    def _session_public(row):
+    def dispatch_readiness(self, row):
+        capabilities = json.loads(row['capabilities_json'])
+        if row['state'] == 'READY' and capabilities.get('send'):
+            return {'state': 'READY'}
+        unavailable = {'state': 'UNAVAILABLE', 'reason_code': row['reason_code']}
+        if row['state'] != 'DISCONNECTED' or not row['native_session_id'] or not row['binding_id']:
+            return unavailable
+        identity = json.loads(row['identity_json'])
+        authorization = json.loads(row['authorization_json'])
+        kind = identity['binding']['kind']
+        if (kind not in {'WSL', 'NATIVE'} or not capabilities.get('send')
+                or authorization.get('consent') is not True or authorization.get('identity_digest') != digest(identity)
+                or authorization.get('read_only') != bool(row['read_only'])):
+            return unavailable
+        if self.conn.execute(
+            'SELECT 1 FROM work_runs WHERE session_id=? AND state IN (' + ','.join('?' * len(ACTIVE)) + ')',
+            (row['id'], *ACTIVE),
+        ).fetchone() or self.conn.execute(
+            "SELECT 1 FROM work_pending_instructions WHERE session_id=? AND state IN ('PENDING','HELD')", (row['id'],)
+        ).fetchone():
+            return {'state': 'UNAVAILABLE', 'reason_code': 'SESSION_RECONCILIATION_REQUIRED'}
+        return {'state': 'CAN_START', 'source_kind': kind}
+
+    def _session_public(self, row):
+        row['dispatch_readiness'] = self.dispatch_readiness(row)
         row['scope_root'] = json.loads(row['identity_json'])['binding']['root']
         for key in ('identity_json', 'authorization_json'):
             row.pop(key)
@@ -200,9 +242,10 @@ class ExecutionService(PendingInstructionMixin):
         return {'items': [self._session_public(dict(zip(names, row))) for row in rows[:limit]], 'has_more': len(rows) > limit}
 
     def session_ready(self, session_id, native_id, generation, capabilities):
-        session = self.one('work_sessions', session_id)
         with self.db.transaction() as conn:
-            self.one('work_sessions', session_id)
+            session = self.one('work_sessions', session_id)
+            if session['state'] == 'ARCHIVED':
+                raise WorkError('SESSION_ARCHIVED')
             record_sessions_value = {'status': 'AVAILABLE', 'store_id': session['store_id'],
                      'provider': session['provider'], 'sessions': [{'session_id': native_id,
                      'provider': session['provider'], 'cwd': json.loads(session['identity_json'])['binding']['root'],
@@ -217,7 +260,7 @@ class ExecutionService(PendingInstructionMixin):
 
     def session_state(self, session_id, state, reason):
         with self.db.transaction() as conn:
-            conn.execute('UPDATE work_sessions SET state=?,reason_code=?,revision=revision+1,updated_at=? WHERE id=?',
+            conn.execute("UPDATE work_sessions SET state=?,reason_code=?,revision=revision+1,updated_at=? WHERE id=? AND state <> 'ARCHIVED'",
                          (state, reason, now(), session_id))
             if state != 'READY':
                 for pending_id, in conn.execute("SELECT id FROM work_pending_instructions WHERE session_id=? AND state='PENDING'", (session_id,)).fetchall():
@@ -232,8 +275,9 @@ class ExecutionService(PendingInstructionMixin):
                 raise WorkError('SESSION_BUSY')
             if archive:
                 self._stop_pending_and_descendants(conn, session_id, '', timestamp)
-            conn.execute('UPDATE work_sessions SET nickname=?,state=?,revision=revision+1,updated_at=? WHERE id=?',
-                         (row['nickname'] if archive else command.nickname, 'ARCHIVED' if archive else row['state'], timestamp, session_id))
+            conn.execute('UPDATE work_sessions SET nickname=?,state=?,reason_code=?,revision=revision+1,updated_at=? WHERE id=?',
+                         (row['nickname'] if archive else command.nickname, 'ARCHIVED' if archive else row['state'],
+                          'SESSION_ARCHIVED' if archive else row['reason_code'], timestamp, session_id))
             return {'session_id': session_id, 'revision': row['revision'] + 1, 'state': 'ARCHIVED' if archive else row['state']}
         return self.work._command('session-archive' if archive else 'session-rename', [work_id, session_id], command, apply)
 
@@ -260,6 +304,90 @@ class ExecutionService(PendingInstructionMixin):
             self.ledger(conn, session_id, EventType.USER_APPROVED, 'MANAGED_RECONNECT', work_id=work_id, authorization_digest=digest(authorization))
             return {'session_id': session_id, 'revision': row['revision'] + 1, 'state': 'CONNECTING'}
         return self.work._command('session-connect', [work_id, session_id], command, apply)
+
+    def prepare_dispatch(self, work_id, session_id, command):
+        target = [work_id, session_id]
+        # The derived receipt reserves one reconnect for the original immutable dispatch.
+        wake = command.model_copy(update={'request_id': uuid5(command.request_id, 'wake-session')})
+        previous = self.work.receipt('dispatch-wake', target, wake)
+        if previous:
+            return previous
+        row = self.one('work_sessions', session_id, work_id)
+        if row['state'] == 'READY':
+            return None
+
+        def apply(conn, timestamp):
+            current = self.one('work_sessions', session_id, work_id)
+            if current['revision'] != command.expected_revision:
+                raise WorkError('SESSION_REVISION_CONFLICT')
+            if self.work._work(conn, work_id)['requirement_version'] != command.requirement_version:
+                raise WorkError('WORK_REQUIREMENT_CHANGED')
+            if self.dispatch_readiness(current)['state'] != 'CAN_START':
+                raise WorkError('SESSION_RECONCILIATION_REQUIRED')
+            conn.execute("""UPDATE work_sessions SET state='CONNECTING', mode='CONTINUE', reason_code='SESSION_WAKE_REQUESTED',
+                revision=revision+1, updated_at=? WHERE id=?""", (timestamp, session_id))
+            self.ledger(conn, session_id, EventType.USER_APPROVED, 'DISPATCH_WAKE', work_id=work_id,
+                        request_id=str(command.request_id), source_id=current['source_id'])
+            return {'ready_revision': current['revision'] + 2}
+        return self.work._command('dispatch-wake', target, wake, apply)
+
+    def restore_dispatch_identity(self, session):
+        old = json.loads(session['identity_json'])
+        binding = old['binding']
+        if binding['kind'] == 'WSL':
+            self.domains.wake_bound_wsl(binding)
+        selected = self.validate_selection(session['application_id'], session['store_id'], session['scope_id'])
+        old['binding']['epoch'] = selected['identity']['binding']['epoch']
+        if old != selected['identity']:
+            raise WorkError('EXECUTION_IDENTITY_CHANGED')
+        authorization = json.loads(session['authorization_json'])
+        authorization['identity_digest'] = digest(old)
+        with self.db.transaction() as conn:
+            updated = conn.execute("""UPDATE work_sessions SET identity_json=?,authorization_json=?
+                WHERE id=? AND state='CONNECTING' AND revision=?""",
+                (encoded(old), encoded(authorization), session['id'], session['revision']))
+            if updated.rowcount != 1:
+                raise WorkError('SESSION_REVISION_CONFLICT')
+        return self.one('work_sessions', session['id'])
+
+    def context_sharing(self, work_id):
+        self.work._work(self.conn, work_id)
+        row = self.conn.execute('SELECT enabled,grant_revision FROM work_context_sharing WHERE work_id=?', (work_id,)).fetchone()
+        return {'enabled': bool(row and row[0]), 'grant_revision': row[1] if row else 0}
+
+    def set_sharing(self, work_id, command):
+        def apply(conn, timestamp):
+            self.work._work(conn, work_id, command.expected_revision)
+            conn.execute('''INSERT INTO work_context_sharing VALUES (?,?,?)
+                         ON CONFLICT(work_id) DO UPDATE SET enabled=excluded.enabled,grant_revision=excluded.grant_revision''',
+                         (work_id, command.enabled, command.expected_revision + 1))
+            return {**self.work._bump(conn, work_id, timestamp), 'enabled': command.enabled}
+        return self.work._command('work-context-sharing', work_id, command, apply)
+
+    def shared_context(self, work_id, command):
+        grant = self.context_sharing(work_id)
+        if not grant['enabled']:
+            return {'status': 'OFF', 'items': [], 'progress': []}
+        reject_sensitive(command.input)
+        if self.work._work(self.conn, work_id)['requirement_version'] != command.requirement_version:
+            raise WorkError('WORK_REQUIREMENT_CHANGED')
+        from agentguard.work.retrieval import retrieve
+        result = retrieve(self.conn, work_id, command.input, command.requirement_version, command.context_refs)
+        current_grant = self.context_sharing(work_id)
+        if current_grant != grant:
+            raise WorkError('WORK_CONTEXT_GRANT_CHANGED')
+        # Only bounded, work-scoped execution facts are shared, never other sessions' chat.
+        cursor = self.conn.execute('''SELECT r.id AS run_id,s.id AS session_id,s.task_id,r.state,
+            r.requirement_version,r.updated_at FROM work_runs r JOIN work_sessions s ON s.id=r.session_id
+            WHERE r.work_id=? AND s.work_id=? ORDER BY r.updated_at DESC,r.id LIMIT 12''', (work_id, work_id))
+        names = [c[0] for c in cursor.description]
+        return {**result, 'grant_revision': grant['grant_revision'], 'progress': [dict(zip(names, row)) for row in cursor]}
+
+    def verify_shared_context(self, work_id, shared):
+        if shared and shared.get('status') != 'OFF':
+            grant = self.context_sharing(work_id)
+            if not grant['enabled'] or grant['grant_revision'] != shared.get('grant_revision'):
+                raise WorkError('WORK_CONTEXT_GRANT_CHANGED')
 
     def _contexts(self, work_id, refs):
         contexts = []
@@ -293,7 +421,7 @@ class ExecutionService(PendingInstructionMixin):
             contexts.append({'ref': ref.model_dump(mode='json'), 'body': content})
         return contexts, versions
 
-    def start_run(self, work_id, session_id, command, *, _pending_id=None):
+    def start_run(self, work_id, session_id, command, *, _pending_id=None, _ready_revision=None):
         previous = self.work.receipt('run-start', [work_id, session_id], command)
         if previous is not None:
             return previous
@@ -301,21 +429,34 @@ class ExecutionService(PendingInstructionMixin):
         if session['state'] != 'READY' or not json.loads(session['capabilities_json']).get('send'):
             raise WorkError('SESSION_NOT_READY')
         self.validate_selection(session['application_id'], session['store_id'], session['scope_id'], expected=json.loads(session['identity_json']))
+        location = self.domains.execution_location(json.loads(session['identity_json'])['binding'])
         if _pending_id is not None:
             self._assert_pending_promotion(_pending_id, session, command)
         elif self.conn.execute("SELECT 1 FROM work_pending_instructions WHERE session_id=? AND state IN ('PENDING','HELD')", (session_id,)).fetchone():
             raise WorkError('PENDING_INSTRUCTION_SLOT_OCCUPIED')
+        if _pending_id is None:
+            shared = self.shared_context(work_id, command)
+        else:
+            frozen = json.loads(self._pending_row(_pending_id)['snapshot_json'])
+            shared = frozen.get('shared_context', {'status': 'OFF', 'items': []})
         with self.protection.lock:
             baseline = self.protection.capture(session['scope_id'], force=True)
             scope = self.protection.scope(session['scope_id'])
             if baseline.get('status') not in {'RECORDED', 'UNCHANGED'} or not scope['latest_id'] or scope['status'] != 'PROTECTED':
                 raise WorkError('EXECUTION_BASELINE_UNAVAILABLE')
             contexts, context_versions = self._contexts(work_id, command.context_refs)
+            restores = """SELECT id,scope_id FROM protection_operations WHERE kind='RESTORE'
+                AND state IN ('QUEUED','RUNNING','COMPENSATING','NEEDS_ATTENTION')"""
+            restore_locations = {}
+            for operation_id, scope_id in self.conn.execute(restores):
+                if scope_id != session['scope_id']:
+                    binding = json.loads(self.protection.scope(scope_id)['binding_json'])
+                    restore_locations[operation_id] = self.domains.execution_location(binding)
 
             def apply(conn, timestamp):
                 work = self.work._work(conn, work_id)
                 row = self.one('work_sessions', session_id, work_id)
-                if row['revision'] != command.expected_revision or row['state'] != 'READY':
+                if row['revision'] != (_ready_revision or command.expected_revision) or row['state'] != 'READY':
                     raise WorkError('SESSION_REVISION_CONFLICT')
                 if work['requirement_version'] != command.requirement_version:
                     raise WorkError('WORK_REQUIREMENT_CHANGED')
@@ -323,8 +464,12 @@ class ExecutionService(PendingInstructionMixin):
                     self._assert_pending_promotion(_pending_id, row, command)
                 elif conn.execute("SELECT 1 FROM work_pending_instructions WHERE session_id=? AND state IN ('PENDING','HELD')", (session_id,)).fetchone():
                     raise WorkError('PENDING_INSTRUCTION_SLOT_OCCUPIED')
-                if conn.execute("SELECT 1 FROM protection_operations WHERE scope_id=? AND kind='RESTORE' AND state IN ('QUEUED','RUNNING','COMPENSATING','NEEDS_ATTENTION')", (row['scope_id'],)).fetchone():
-                    raise WorkError('PROTECTION_RECOVERY_BUSY')
+                conflict = active_run_conflict(conn, row['scope_id'], location)
+                if conflict:
+                    raise WorkError(conflict)
+                for operation_id, scope_id in conn.execute(restores):
+                    if scope_id == row['scope_id'] or conflict_reason(location, restore_locations.get(operation_id)):
+                        raise WorkError('PROTECTION_RECOVERY_BUSY')
                 requirement = conn.execute('SELECT body FROM work_requirements WHERE work_id=? AND version=?', (work_id, command.requirement_version)).fetchone()[0]
                 task = None
                 if row['task_id']:
@@ -337,9 +482,12 @@ class ExecutionService(PendingInstructionMixin):
                     task['dependencies'] = [dict(zip(('id', 'title', 'body', 'updated_at'), r)) for r in conn.execute(
                         'SELECT id,title,body,updated_at FROM work_tasks WHERE work_id=? AND id IN (SELECT value FROM json_each(?))',
                         (work_id, encoded(task['depends_on'])))]
-                snapshot = {'input': command.input, 'requirement': requirement, 'task': task,
+                snapshot = {'input': command.input, 'requirement': requirement, 'task': task, 'execution_location': location,
                             'context': contexts, 'identity': json.loads(row['identity_json']),
                             'authorization': json.loads(row['authorization_json'])}
+                self.verify_shared_context(work_id, shared)
+                if shared['status'] != 'OFF':
+                    snapshot['shared_context'] = shared
                 reject_sensitive(snapshot)
                 if len(encoded(snapshot).encode()) > MAX_EVENT:
                     raise WorkError('EXECUTION_CONTEXT_TOO_LARGE', 422)
@@ -357,7 +505,9 @@ class ExecutionService(PendingInstructionMixin):
                         (run_id, work_id, session_id, row['scope_id'], command.requirement_version, encoded(snapshot),
                          digest(snapshot), command.input[:200], scope['latest_id'], row['generation'], len(encoded(snapshot).encode()) + 1024, timestamp, timestamp))
                 except sqlite3.IntegrityError as exc:
-                    raise WorkError('EXECUTION_WRITER_BUSY') from exc
+                    if exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                        raise WorkError('EXECUTION_WRITER_BUSY') from exc
+                    raise
                 for version_id in [scope['latest_id'], *context_versions]:
                     conn.execute("INSERT OR IGNORE INTO protection_version_dependencies VALUES ('run',?,?)", (run_id, version_id))
                 self.append(conn, run_id, 'INPUT', {'input': command.input, 'input_digest': digest(snapshot)})
@@ -403,29 +553,29 @@ class ExecutionService(PendingInstructionMixin):
 
     def execution_summary(self, work_id, limit=20):
         """Work-wide attention without loading prompts, output or provider metadata."""
-        conn = self.conn
-        work = self.work._work(conn, work_id)
-        candidates = '''WITH candidates AS (
-            SELECT r.id,r.session_id,r.state,r.requirement_version,r.updated_at,
-                s.provider,s.task_id
-            FROM work_runs r JOIN work_sessions s ON s.id=r.session_id
-            WHERE r.work_id=? AND (r.state IN (''' + ','.join('?' * len(ACTIVE)) + ''')
-                OR (r.state IN ('FAILED','INTERRUPTED') AND NOT EXISTS (
-                    SELECT 1 FROM work_runs newer WHERE newer.session_id=r.session_id
-                    AND (newer.created_at>r.created_at OR
-                        (newer.created_at=r.created_at AND newer.id>r.id)))))
-        ) '''
-        params = (work_id, *ACTIVE)
-        counts = dict(conn.execute(candidates + 'SELECT state,COUNT(*) FROM candidates GROUP BY state', params))
-        cursor = conn.execute(candidates + '''SELECT * FROM candidates ORDER BY
-            CASE state WHEN 'WAITING_INPUT' THEN 0 WHEN 'WAITING_APPROVAL' THEN 1
-                WHEN 'UNCERTAIN' THEN 2 WHEN 'FAILED' THEN 3 WHEN 'INTERRUPTED' THEN 3 ELSE 4 END,
-            updated_at DESC,id LIMIT ?''', (*params, limit))
-        columns = [column[0] for column in cursor.description]
-        items = [dict(zip(columns, row)) for row in cursor.fetchall()]
-        return {'work_id': work_id, 'requirement_version': work['requirement_version'],
-                'work_revision': work['revision'], 'observed_at': now(),
-                'counts': counts, 'items': items, 'has_more': sum(counts.values()) > len(items)}
+        with self.db.transaction(immediate=False) as conn:
+            work = self.work._work(conn, work_id)
+            ranked = '''WITH ranked AS (
+                SELECT r.id,r.session_id,r.state,r.requirement_version,r.updated_at,s.provider,s.task_id,
+                       ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY r.created_at DESC,r.rowid DESC) AS position
+                FROM work_runs r JOIN work_sessions s ON s.id=r.session_id WHERE r.work_id=?
+            ) '''
+            attention = (' FROM ranked WHERE state IN (' + ','.join('?' * len(ACTIVE)) +
+                         ") OR (state IN ('FAILED','INTERRUPTED') AND position=1)")
+            fields = 'SELECT id,session_id,state,requirement_version,updated_at,provider,task_id'
+            params = (work_id, *ACTIVE)
+            counts = dict(conn.execute(ranked + 'SELECT state,COUNT(*)' + attention + ' GROUP BY state', params))
+            cursor = conn.execute(ranked + fields + attention + ''' ORDER BY
+                CASE state WHEN 'WAITING_INPUT' THEN 0 WHEN 'WAITING_APPROVAL' THEN 1
+                    WHEN 'UNCERTAIN' THEN 2 WHEN 'FAILED' THEN 3 WHEN 'INTERRUPTED' THEN 3 ELSE 4 END,
+                updated_at DESC,id LIMIT ?''', (*params, limit))
+            columns = [column[0] for column in cursor.description]
+            items = [dict(zip(columns, row)) for row in cursor]
+            recent = [dict(zip(columns, row)) for row in conn.execute(
+                ranked + fields + ' FROM ranked WHERE position=1 ORDER BY updated_at DESC,id LIMIT 20', (work_id,))]
+            return {'work_id': work_id, 'requirement_version': work['requirement_version'],
+                    'work_revision': work['revision'], 'observed_at': now(), 'recent': recent,
+                    'counts': counts, 'items': items, 'has_more': sum(counts.values()) > len(items)}
 
     def run(self, work_id, session_id, run_id, view='full'):
         if view == 'summary':

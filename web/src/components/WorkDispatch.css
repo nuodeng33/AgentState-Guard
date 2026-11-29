@@ -1,0 +1,69 @@
+.desk-command { padding: 18px 20px 16px; margin-block: 16px; border: 1px solid var(--desk-rule); border-radius: 12px; color: var(--desk-ink); background: var(--desk-base); }
+.desk-command > header, .desk-command > header > div, .dispatch-options, .dispatch-recipient, .dispatch-confirmation { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.desk-command > header { justify-content: space-between; margin-bottom: 14px; }
+.desk-command h2 { margin: 0; font-size: 16px; line-height: 1.4; }
+.desk-command small, .dispatch-binding, .dispatch-object { color: var(--desk-muted); font: 450 12px/1.5 var(--desk-type); overflow-wrap: anywhere; }
+.desk-command label { display: inline-flex; align-items: center; gap: 6px; }
+.desk-command select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.work-page .desk-command button, .work-page .desk-command select { min-height: 31px; border-radius: 6px; padding: 4px 8px; border: 1px solid var(--desk-rule); color: var(--desk-ink); background: var(--desk-base); font: 500 12px/1.45 var(--desk-type); }
+.work-page .desk-command button:hover:not(:disabled), .desk-command summary:hover { background: var(--desk-hover); }
+.work-page .desk-command button:focus-visible, .desk-command textarea:focus-visible, .desk-command select:focus-visible, .desk-command summary:focus-visible { outline: 2px solid var(--desk-accent); outline-offset: 2px; }
+.desk-command .dispatch-object { display: flex; max-width: 100%; margin-block: 3px 8px; }
+.desk-command .dispatch-object select { max-width: min(75%, 440px); }
+.work-page .desk-command textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 58px; resize: vertical; border: 1px solid var(--desk-rule); border-radius: 7px; background: var(--desk-preview); color: var(--desk-ink); padding: 8px 10px; font: 450 14px/1.5 var(--desk-type); }
+.dispatch-assignments { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 255px),1fr)); gap: 14px; margin-block: 8px; }
+.dispatch-assignment { min-width: 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--desk-line); }
+.dispatch-recipient { flex-wrap: nowrap; justify-content: space-between; }
+.dispatch-recipient label { flex: 1; min-width: 0; font-size: 13px; }
+.dispatch-recipient select { flex: 1; }
+.dispatch-assignment small { display: block; margin: 5px 0; }
+.dispatch-options { margin-block: 10px; }
+.dispatch-options details { flex-basis: 100%; font-size: 12px; }
+.dispatch-options summary, .dispatch-context-results summary { width: fit-content; padding-block: 4px; color: var(--desk-accent); cursor: pointer; }
+.dispatch-options details label { min-height: 30px; }
+.dispatch-confirmation p { flex-basis: 100%; margin: 4px 0; }
+.desk-command p, .dispatch-context-results p, .dispatch-context-results li { overflow-wrap: anywhere; font-size: 13px; }
+.work-page .desk-command .desk-send { color: white; background: var(--desk-action); padding-inline: 14px; }
+.work-page .desk-command .desk-send:hover:not(:disabled) { color: white; background: var(--desk-action-hover); }
+.dispatch-context-results { max-height: 230px; overflow: auto; font-size: 12px; }
+.dispatch-context-results strong { display: block; overflow-wrap: anywhere; }
+.dispatch-context-results article { margin-block: 8px; border-inline-start: 2px solid var(--desk-rule); padding-inline-start: 8px; }
+.desk-task-list li { display:flex; align-items:center; }
+.work-page .desk-task-list .desk-task-assign { display:inline-flex; width:auto; margin-inline-end: 4px; flex:none; color:var(--desk-accent); }
+@container work-desk (max-width:610px) {
+ .desk-command { padding: 12px; margin-block: 12px; }
+ .dispatch-assignments { grid-template-columns:1fr; gap:8px; }
+ .dispatch-options { gap:5px; }
+}
+
+.desk-command { padding: 16px 0 8px; border: 0; border-block-start: 1px solid var(--desk-rule); border-radius: 0; }
+.desk-command > header { margin-bottom: 10px; }
+.desk-command > header h2 { font-size: 14px; font-weight: 650; }
+.work-page .desk-command > header .desk-add { border-color: transparent; color: var(--desk-accent); }
+.dispatch-roster { display: flex; align-items: stretch; gap: 6px 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.work-page .desk-command .dispatch-person { display: inline-flex; align-items: center; text-align: start; gap: 7px; border: 1px solid transparent; padding: 4px 8px 4px 4px; background: transparent; border-radius: 20px; min-width: 0; max-width: 100%; }
+.work-page .desk-command .dispatch-person[aria-pressed=true] { background: var(--desk-tint); border-color: var(--desk-accent); }
+.dispatch-monogram { flex: none; border-radius: 50%; display: grid; place-items: center; inline-size: 28px; block-size: 28px; color: var(--desk-accent); background: var(--desk-tint); font-size: 13px; font-weight: 680; }
+.dispatch-person-copy { display: grid; min-width: 0; line-height: 1.35; }
+.dispatch-person-copy strong, .dispatch-person-copy small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dispatch-person-copy strong { font-weight: 600; }
+.dispatch-person-copy small { color: var(--desk-muted); font-size: 11px; }
+.dispatch-compose { border: 1px solid var(--desk-line); background: var(--desk-base); border-radius: 10px; padding: 7px 8px 6px; }
+.work-page .dispatch-compose textarea { border: 0; padding: 3px 4px; min-height: 42px; background: transparent; resize: vertical; }
+.dispatch-compose-foot { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.dispatch-compose-foot .dispatch-object { margin: 0; min-width: 0; max-width: 55%; }
+.work-page .dispatch-compose-foot select { max-width: 100%; min-height: 26px; padding: 2px 3px; background: var(--desk-group); border-color: transparent; }
+.dispatch-compose-foot .desk-send { margin-inline-start: auto; }
+.desk-command .dispatch-assignments:empty { display: none; }
+.dispatch-activity { display: grid; gap: 4px; margin: 0 0 8px; list-style:none; padding:0; }
+.dispatch-activity li { display:flex; align-items:center; justify-content:space-between; gap:6px; color:var(--desk-muted); font-size:12px; }
+.dispatch-activity button { flex:none; }
+.dispatch-options { margin-block: 4px; }
+.dispatch-row-label { font-size: 12px; }
+.dispatch-options details[open] button { display:block; }
+@container work-desk (max-width:610px) {
+ .desk-command { padding:10px 0 4px; }
+ .dispatch-roster { gap:2px; }
+ .work-page .desk-command .dispatch-person { max-inline-size:calc(50% - 2px); }
+ .dispatch-compose-foot .dispatch-object { max-width: 42%; }
+}

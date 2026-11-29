@@ -12,12 +12,15 @@ from agentguard.execution.models import (
     CancelPendingInstruction,
     CancelRun,
     ConnectSession,
+    ContextPreview,
     CreateSession,
+    DivisionRequest,
     QueueInstruction,
     RenameSession,
     RespondRun,
     SessionMutation,
     StartRun,
+    WorkSharing,
 )
 from agentguard.execution.service import TERMINAL
 from agentguard.work.delivery import (
@@ -30,7 +33,7 @@ from agentguard.work.delivery import (
 from agentguard.work.service import WorkError
 
 
-def execution_router(runtime):
+def execution_router(runtime, planner=lambda: None):
     root = APIRouter(prefix='/api/v1/works/{work_id}')
     router = APIRouter(prefix='/sessions')
 
@@ -51,6 +54,41 @@ def execution_router(runtime):
     @router.get('')
     def sessions(work_id: UUID, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
         return invoke('sessions', str(work_id), limit, offset)
+
+    @root.get('/context-sharing')
+    def sharing(work_id: UUID):
+        return invoke('context_sharing', str(work_id))
+
+    @root.post('/context-sharing')
+    def set_sharing(work_id: UUID, command: WorkSharing):
+        return invoke('set_sharing', str(work_id), command, write=True)
+
+    @root.post('/context-preview')
+    def context_preview(work_id: UUID, command: ContextPreview):
+        return invoke('shared_context', str(work_id), command)
+
+    @root.post('/division-preview')
+    def preview(work_id: UUID, command: DivisionRequest):
+        from agentguard.ai.provider import AIProviderError
+        from agentguard.execution.service import reject_sensitive
+        try:
+            reject_sensitive(command.instruction)
+            provider = planner()
+            if not hasattr(provider, 'divide_work'):
+                raise WorkError('COORDINATOR_UNCONFIGURED', 409)
+            if len(command.session_ids) != len(set(command.session_ids)):
+                raise WorkError('DIVISION_DUPLICATE_RECIPIENT', 422)
+            recipients = []
+            with runtime.service() as service:
+                for session_id in command.session_ids:
+                    row = service.session(str(work_id), str(session_id))
+                    if row['dispatch_readiness']['state'] not in {'READY', 'CAN_START'}:
+                        raise WorkError('SESSION_NOT_READY')
+                    recipients.append({'session_id': str(session_id), 'provider': row['provider'],
+                                       'read_only': row['read_only'], 'source_id': row['source_id']})
+            return {'rows': provider.divide_work(command.instruction, recipients)}
+        except (WorkError, AIProviderError) as error:
+            return JSONResponse({'reason_code': error.code}, status_code=getattr(error, 'status', 503))
 
     @root.get('/execution-summary')
     def execution_summary(work_id: UUID, limit: int = Query(20, ge=1, le=100)):
@@ -99,6 +137,16 @@ def execution_router(runtime):
     @router.post('/{session_id}/runs', status_code=201)
     def start_run(work_id: UUID, session_id: UUID, command: StartRun):
         return invoke('start_run', str(work_id), str(session_id), command, write=True)
+
+    @router.post('/{session_id}/dispatch', status_code=201)
+    def dispatch(work_id: UUID, session_id: UUID, command: StartRun):
+        try:
+            if not runtime.accepting:
+                raise WorkError('EXECUTION_RUNTIME_UNAVAILABLE', 503)
+            return runtime.dispatch(str(work_id), str(session_id), command)
+        except (WorkError, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            return JSONResponse({'reason_code': getattr(error, 'code', getattr(error, 'reason_code', 'EXECUTION_STORAGE_UNAVAILABLE'))},
+                                status_code=getattr(error, 'status', getattr(error, 'status_code', 503)))
 
     @router.get('/{session_id}/runs/{run_id}')
     def run(work_id: UUID, session_id: UUID, run_id: UUID, view: str = Query('full', pattern='^(full|summary)$')):

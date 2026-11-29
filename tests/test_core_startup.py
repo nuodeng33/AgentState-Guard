@@ -34,7 +34,8 @@ def test_storage_is_ready_and_closed_before_workers_start(tmp_path, monkeypatch)
                 assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
                 assert connection.execute(
                     "SELECT MAX(version) FROM schema_migrations"
-                ).fetchone() == (20,)
+                ).fetchone() == (21,)
+                assert connection.execute("SELECT COUNT(*) FROM work_context_sharing").fetchone() == (0,)
                 assert connection.execute("PRAGMA integrity_check").fetchone() == (
                     "ok",
                 )

@@ -27,6 +27,7 @@ from agentguard.storage.blob import BlobStore
 from agentguard.storage.db import StateDB
 
 from . import protection_history as history
+from .scope_concurrency import active_run_conflict
 
 
 def now():
@@ -845,6 +846,7 @@ class ProtectionService:
 
     def queue_restore(self, preview_id, preview_digest, request_id):
         request_digest = digest(["restore", preview_id, preview_digest])
+        placement = {}
         with self.lock:
             prior = self.conn.execute("SELECT id FROM protection_operations WHERE request_id=?", (request_id,)).fetchone()
             if not prior:
@@ -856,6 +858,9 @@ class ProtectionService:
                 selection = json.loads(prepared["selection_json"])
                 reserve, metadata_reserve = self._restore_reserve(selection)
                 self.maybe_collect(prepared["scope_id"], reserve_bytes=reserve + metadata_reserve)
+                if active_run_conflict(self.conn, prepared["scope_id"], {}):
+                    scope = self.scope(prepared["scope_id"])
+                    placement = self.domains.execution_location(json.loads(scope["binding_json"]))
         with self.lock, self.db.transaction() as conn:
             prior = conn.execute("SELECT id,request_digest FROM protection_operations WHERE request_id=?", (request_id,)).fetchone()
             if prior:
@@ -871,8 +876,7 @@ class ProtectionService:
                 AND state IN ('QUEUED','RUNNING','COMPENSATING','NEEDS_ATTENTION')""").fetchone():
                 raise ProtectionError("PROTECTION_RECOVERY_BUSY")
             scope = self.scope(preview["scope_id"])
-            if conn.execute("""SELECT 1 FROM work_runs WHERE scope_id=? AND state IN
-                ('QUEUED','DISPATCHING','RUNNING','WAITING_APPROVAL','WAITING_INPUT','CANCELLING','FINALIZING','UNCERTAIN')""", (scope['id'],)).fetchone():
+            if active_run_conflict(conn, scope['id'], placement):
                 raise ProtectionError('PROTECTION_MANAGED_WRITER_BUSY')
             selection = json.loads(preview["selection_json"])
             expected_digest = digest([scope["id"], scope["identity_digest"], preview["mode"], preview["epoch"], preview["expires_at"], selection])
