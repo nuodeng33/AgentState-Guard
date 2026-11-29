@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from agentguard.execution.models import (
+    AuthorizeStages,
     CancelPendingInstruction,
     CancelRun,
     ConnectSession,
@@ -58,6 +59,18 @@ def execution_router(runtime, planner=lambda: None):
     @root.get('/context-sharing')
     def sharing(work_id: UUID):
         return invoke('context_sharing', str(work_id))
+
+    @root.get('/stage-plan')
+    def stage_plan(work_id: UUID):
+        return invoke('stage_plan',str(work_id))
+
+    @root.post('/stage-plan',status_code=201)
+    def authorize_stages(work_id: UUID, command: AuthorizeStages):
+        return invoke('authorize_stages',str(work_id),command,write=True)
+
+    @root.post('/stage-plan/{plan_id}/revoke')
+    def revoke_plan(work_id: UUID, plan_id: UUID, command: SessionMutation):
+        return invoke('revoke_stage_plan',str(work_id),str(plan_id),command,write=True)
 
     @root.post('/context-sharing')
     def set_sharing(work_id: UUID, command: WorkSharing):

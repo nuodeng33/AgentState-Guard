@@ -36,7 +36,7 @@ describe('work execution attention', () => {
     fireEvent.click(screen.getByRole('button', { name: '1 execution needs attention' }));
     fireEvent.click(screen.getByRole('button', { name: /CODEX.*Needs input/ }));
     expect(onOpen).toHaveBeenCalledWith({ sessionId: 'session-one', runId: 'run-one' });
-    expect(onRequirement).toHaveBeenCalledWith(2);
+    expect(onRequirement).toHaveBeenCalledWith(2, 7);
     get.mockRejectedValueOnce(new Error('offline'));
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(screen.getByText(/Status update failed/)).toBeTruthy();

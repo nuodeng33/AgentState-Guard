@@ -85,7 +85,9 @@ const wait = async (read, predicate, timeout = 180000) => {
     report.checks.native_session_created_in_ui = { native_session_id: session.native_session_id, read_only: session.read_only };
     if (!report.run_id) {
       await panel.getByLabel(text('Execution input', '本次输入')).fill('Reply exactly asg-browser-ok. Do not call tools or change files.');
-      const response = page.waitForResponse(row => row.request().method() === 'POST' && row.url().endsWith('/runs'));
+      const selected = new URL('/api/v1' + base + '/sessions/' + encodeURIComponent(session.id) + '/', page.url());
+      const dispatchUrls = new Set(['dispatch', 'runs'].map(action => new URL(action, selected).href));
+      const response = page.waitForResponse(row => row.request().method() === 'POST' && dispatchUrls.has(row.url()));
       const started = Date.now();
       await panel.getByRole('button', { name: text('Start execution', '开始执行') }).click();
       const run = await (await response).json();

@@ -31,6 +31,20 @@ class DivisionRequest(BaseModel):
     session_ids: list[UUID] = Field(min_length=1, max_length=8)
 
 
+class StageAssignment(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    task_id: UUID
+    session_id: UUID
+    instruction: str = Field(min_length=1, max_length=4000, pattern=r'\S')
+
+
+class AuthorizeStages(Command):
+    expected_revision: int = Field(strict=True, ge=1)
+    requirement_version: int = Field(strict=True, ge=1)
+    consent: Literal[True]
+    steps: list[StageAssignment] = Field(min_length=1, max_length=32)
+
+
 class ContextRef(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: Literal['requirement', 'artifact', 'file', 'review']

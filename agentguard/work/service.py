@@ -13,6 +13,7 @@ from agentguard.storage.db import StateDB
 from .models import (
     AssignAgentTasks,
     AttachAgent,
+    CompleteTask,
     CreateWork,
     DetachAgent,
     EditWork,
@@ -333,6 +334,8 @@ class WorkService:
             }
             if task_id is not None and task_id not in graph:
                 raise WorkError("WORK_TASK_NOT_FOUND", 404)
+            if task_id and conn.execute("SELECT 1 FROM work_stage_completions WHERE task_id=?", (task_id,)).fetchone():
+                raise WorkError("WORK_STAGE_ALREADY_COMPLETED")
             if task_id is None and len(graph) >= 500:
                 raise WorkError("WORK_TASK_LIMIT", 422)
             current_id = task_id or str(uuid4())
@@ -385,6 +388,106 @@ class WorkService:
 
         return self._command("task", [work_id, task_id], command, apply)
 
+    @staticmethod
+    def _completions(conn, work_id):
+        rows = conn.execute("""SELECT c.task_id,c.completed_at,c.requirement_version,c.assignee,c.source,c.run_id,
+            r.session_id,s.provider,COALESCE(json_extract(c.snapshot_json,'$.execution.agent_name'),NULLIF(s.nickname,''),s.provider)
+            FROM work_stage_completions c LEFT JOIN work_runs r ON r.id=c.run_id AND r.work_id=c.work_id
+            LEFT JOIN work_sessions s ON s.id=r.session_id AND s.work_id=c.work_id WHERE c.work_id=?""", (work_id,))
+        fields = ('completed_at','requirement_version','assignee','source','run_id','session_id','provider','agent_name')
+        return {row[0]: dict(zip(fields,row[1:])) for row in rows}
+
+    @staticmethod
+    def _stage(task_id, depends_on, completions):
+        if task_id in completions:
+            return {'state': 'COMPLETED', 'blocked_by': [], **completions[task_id]}
+        blocked = [parent for parent in depends_on if parent not in completions]
+        return {'state': 'WAITING' if blocked else 'ACTIVE', 'blocked_by': blocked,
+                'completed_at': None, 'requirement_version': None, 'assignee': None, 'source': None, 'run_id': None}
+
+    @classmethod
+    def require_stage_active(cls, conn, work_id, task_id, depends_on=None):
+        if depends_on is None:
+            row = conn.execute("SELECT dependencies_json FROM work_tasks WHERE work_id=? AND id=?", (work_id, task_id)).fetchone()
+            if not row:
+                raise WorkError('WORK_TASK_NOT_FOUND', 404)
+            depends_on = json.loads(row[0])
+        state = cls._stage(task_id, depends_on, cls._completions(conn, work_id))['state']
+        if state == 'WAITING':
+            raise WorkError('WORK_STAGE_DEPENDENCIES_INCOMPLETE')
+        if state == 'COMPLETED':
+            raise WorkError('WORK_STAGE_ALREADY_COMPLETED')
+
+    @staticmethod
+    def _stage_run_evidence(conn, work_id, task, requirement_version, run_id):
+        row = conn.execute("""SELECT r.state,r.result_json,r.file_result_json,r.session_id,r.scope_id,
+            r.requirement_version,r.input_json,r.input_digest,r.completed_at,s.task_id,r.baseline_id,
+            COALESCE(NULLIF(s.nickname,''),s.provider),s.provider
+            FROM work_runs r JOIN work_sessions s ON s.id=r.session_id AND s.work_id=r.work_id
+            WHERE r.work_id=? AND r.id=?""", (work_id, run_id)).fetchone()
+        if not row:
+            raise WorkError('WORK_STAGE_RUN_NOT_IN_WORK', 422)
+        snapshot, files = json.loads(row[6]), json.loads(row[2])
+        bound_task = snapshot.get('task')
+        if (bound_task.get('id') if isinstance(bound_task, dict) else row[9]) != task['id']:
+            raise WorkError('WORK_STAGE_RUN_TASK_MISMATCH')
+        if row[5] != requirement_version:
+            raise WorkError('WORK_REQUIREMENT_CHANGED')
+        if isinstance(bound_task, dict) and bound_task.get('updated_at') and bound_task['updated_at'] != task['updated_at']:
+            raise WorkError('WORK_STAGE_TASK_CHANGED')
+        if row[0] != 'COMPLETED' or json.loads(row[1]).get('status') != 'completed' or not row[8]:
+            raise WorkError('WORK_STAGE_RUN_NOT_COMPLETED')
+        if files.get('status') != 'AVAILABLE' or files.get('baseline_id') != row[10]:
+            raise WorkError('WORK_STAGE_FILE_RESULT_UNAVAILABLE')
+        version = conn.execute("""SELECT digest FROM protection_versions WHERE id=? AND scope_id=?
+            AND available=1 AND metadata_available=1""", (files.get('version_id'), row[4])).fetchone()
+        if not version:
+            raise WorkError('WORK_STAGE_FILE_RESULT_UNAVAILABLE')
+        return {'run_id': run_id, 'session_id': row[3], 'scope_id': row[4], 'input_digest': row[7],
+                'agent_name': row[11], 'provider': row[12],
+                'completed_at': row[8], 'baseline_id': row[10], 'version_id': files['version_id'], 'version_digest': version[0]}
+
+    @classmethod
+    def complete_stage(cls, conn, work_id, task_id, timestamp, *, run_id):
+        """Record the decision inside the manual command or authorized plan transaction."""
+        work = cls._work(conn, work_id)
+        cursor = conn.execute("SELECT * FROM work_tasks WHERE work_id=? AND id=?", (work_id, task_id))
+        row = cursor.fetchone()
+        if row is None:
+            raise WorkError('WORK_TASK_NOT_FOUND', 404)
+        task = dict(zip((col[0] for col in cursor.description), row))
+        depends_on = json.loads(task.pop('dependencies_json'))
+        task['depends_on'] = depends_on
+        cls.require_stage_active(conn, work_id, task_id, depends_on)
+        version = work['requirement_version']
+        evidence = cls._stage_run_evidence(conn, work_id, task, version, run_id) if run_id is not None else None
+        source = 'AUTHORIZED_RUN' if evidence else 'MANUAL'
+        snapshot = {'task': task, 'work_owner': work['owner'], 'execution': evidence}
+        conn.execute("""INSERT INTO work_stage_completions
+            (task_id,work_id,completed_at,requirement_version,assignee,source,run_id,snapshot_json)
+            VALUES(?,?,?,?,?,?,?,?)""", (task_id, work_id, timestamp, version, task['assignee'], source,
+                                         run_id, json.dumps(snapshot, ensure_ascii=False)))
+        stage = {'state': 'COMPLETED', 'blocked_by': [], 'completed_at': timestamp,
+                 'requirement_version': version, 'assignee': task['assignee'], 'source': source, 'run_id': run_id,
+                 'session_id': (evidence or {}).get('session_id'), 'agent_name': (evidence or {}).get('agent_name'),
+                 'provider': (evidence or {}).get('provider')}
+        return {**cls._bump(conn, work_id, timestamp), 'task_id': task_id, 'stage': stage}
+
+    def complete_task(self, work_id, task_id, command: CompleteTask):
+        def apply(conn, timestamp):
+            self._work(conn, work_id, command.expected_revision)
+            if conn.execute("""SELECT 1 FROM work_stage_steps st JOIN work_stage_plans p ON p.id=st.plan_id
+                WHERE p.work_id=? AND p.state IN ('ACTIVE','HELD') AND st.task_id=?
+                AND st.state<>'COMPLETED'""", (work_id,task_id)).fetchone():
+                raise WorkError('STAGE_PLAN_CONTROLS_TASK')
+            if conn.execute("""SELECT 1 FROM work_runs r JOIN work_sessions s ON s.id=r.session_id
+                LEFT JOIN work_stage_steps st ON st.run_id=r.id
+                WHERE r.work_id=? AND COALESCE(st.task_id,s.task_id)=?
+                AND r.state NOT IN ('COMPLETED','CANCELLED','FAILED','INTERRUPTED')""", (work_id,task_id)).fetchone():
+                raise WorkError('WORK_STAGE_RUN_ACTIVE')
+            return self.complete_stage(conn, work_id, task_id, timestamp, run_id=None)
+        return self._command('stage-complete', [work_id, task_id], command, apply)
+
     def list(self, limit=50, offset=0, *, q: str | None = None):
         term = (q or "").strip().casefold()
         with self.db.transaction(immediate=False) as conn:
@@ -422,6 +525,18 @@ class WorkService:
                 }
                 for row in cursor
             ]
+            completions = self._completions(conn, work_id)
+            planned = {row[0]: row[1:] for row in conn.execute("""
+                SELECT st.task_id,st.state,st.activated_at,COALESCE(NULLIF(s.nickname,''),s.provider),st.run_id,s.id
+                FROM work_stage_steps st JOIN work_sessions s ON s.id=st.session_id AND s.work_id=?
+                WHERE st.plan_id=(SELECT id FROM work_stage_plans WHERE work_id=? ORDER BY rowid DESC LIMIT 1)
+                """,(work_id,work_id))}
+            for task in work["tasks"]:
+                task["stage"] = self._stage(task["id"], task["depends_on"], completions)
+                if task["id"] in planned:
+                    state,when,agent,run_id,session_id = planned[task["id"]]
+                    task["stage"].update(plan_state=state, activated_at=when, planned_agent=agent,
+                                         plan_run_id=run_id, planned_session_id=session_id)
             work["artifacts"] = [
                 {
                     "id": row[0],
@@ -429,11 +544,17 @@ class WorkService:
                     "title": row[2],
                     "requirement_version": row[3],
                     "created_at": row[4],
+                    **({"source_run_id": row[5], "source_task_id": row[6]} if row[6] else {}),
                 }
                 for row in conn.execute(
                     """SELECT a.id, v.version, v.title,
-                    v.requirement_version, v.created_at FROM work_artifacts a
+                    v.requirement_version, v.created_at, r.id, t.id FROM work_artifacts a
                     JOIN work_artifact_versions v ON v.artifact_id=a.id
+                    LEFT JOIN work_runs r ON r.id=v.source_run_id AND r.work_id=a.work_id
+                        AND v.source IN ('AGENT_RUN', 'USER_EDITED_RUN_OUTPUT')
+                    LEFT JOIN work_sessions s ON s.id=r.session_id AND s.work_id=a.work_id
+                    LEFT JOIN work_stage_steps st ON st.run_id=r.id
+                    LEFT JOIN work_tasks t ON t.id=COALESCE(st.task_id,s.task_id) AND t.work_id=a.work_id
                     WHERE a.work_id=? ORDER BY a.created_at, v.version""",
                     (work_id,),
                 )
@@ -623,4 +744,8 @@ class WorkService:
                 raise WorkError("WORK_TASK_NOT_FOUND", 404)
             task = dict(zip((col[0] for col in cursor.description), row))
             task["depends_on"] = json.loads(task.pop("dependencies_json"))
+            task["stage"] = self._stage(task_id, task["depends_on"], self._completions(conn, work_id))
+            if task["stage"]["state"] == "COMPLETED":
+                saved = conn.execute("SELECT snapshot_json FROM work_stage_completions WHERE task_id=?", (task_id,)).fetchone()
+                task["stage"]["snapshot"] = json.loads(saved[0])
             return task

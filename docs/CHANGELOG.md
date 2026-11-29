@@ -2,6 +2,9 @@
 
 ## 2026-11-29 — Work dispatch and reviewed delivery
 
+- Work opens on a graph of stage cards. Each stage retains its predecessor links, assignee, run records, and saved output versions. Questions and approvals open the specific run that needs attention.
+- A user can authorize a staged plan with an exact session and instruction for every step. Core advances after the assigned run succeeds and its directory result is recorded. Parallel branches can join. With Work sharing enabled, the next agent receives bounded excerpts from its predecessors with their run and event references.
+- Migrations 22 and 23 store stage completions and authorized assignments. A revoked plan stops unsent work. A changed requirement, task, permission, or uncertain run pauses automatic dispatch for review.
 - The Work page now lets you choose recipients, bind a task or artifact version, prepare individual assignments, and confirm one or several dispatches. Each accepted row has its own run receipt.
 - Dispatch can wake a previously authorized idle participant in the background, including its pinned WSL distribution. Identity checks and the original session's permissions still apply. Repeating the same dispatch returns the original receipt.
 - The verified Windows DeepSeek Harness build can join a Work as a text reviewer using its native account. A dedicated ACP profile exposes no model tools and keeps ASG review sessions in their own store.

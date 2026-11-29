@@ -152,6 +152,11 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const deliveryOpener = useRef<HTMLElement | null>(null); const deliveryReturnsToSession = useRef(false);
   const sessionMemory = useRef(createWorkSessionMemory());
   const [workActivity,setWorkActivity] = useState<{id:string;items:WorkRunActivity[]} | null>(null);
+  type Participant = {id:string;task_id:string|null;name:string};
+  const [roster, setRoster] = useState<{workId:string;items:Participant[]} | null>(null);
+  const recordParticipants = useCallback((workId:string, items:Participant[]) => {
+    if (workRef.current?.id === workId) setRoster({workId,items});
+  }, []);
   const dispatchDrafts = useRef(new DispatchDrafts());
   const [dispatchObject, setDispatchObject] = useState<{ workId:string; value:DispatchObject; nonce:number } | null>(null);
   const [sessionSetup, setSessionSetup] = useState<(SessionSetup & { workId:string }) | null>(null);
@@ -195,6 +200,8 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const formOpener = useRef<HTMLElement | null>(null);
   const commandBar = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState({ title: '', owner: '', body: '', artifact: '' });
+  const [stageParents, setStageParents] = useState<string[]>([]);
+  const stageCommand = useRef<{key:string; request_id:string} | null>(null);
   const [focus, setFocus] = useState<string | null>(null); const [requirementVersion, setRequirementVersion] = useState(1);
   const readingOpener = useRef<HTMLElement | null>(null);
   const readerOffsets = useRef(new Map<string, number>());
@@ -560,7 +567,8 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     const submittedWorkId = workRef.current?.id;
     const path = form === 'work' ? '/api/v1/works' : `/api/v1/works/${work!.id}/${form === 'task' ? 'tasks' : 'artifacts'}`;
     const fields = form === 'work' ? { title: draft.title, owner: draft.owner, requirement: draft.body } : form === 'task' ?
-      { expected_revision: work!.revision, title: draft.title, body: draft.body, assignee: draft.owner || null } :
+      { expected_revision: work!.revision, title: draft.title, body: draft.body, assignee: draft.owner || null,
+        ...(stageParents.length ? {depends_on:stageParents} : {}) } :
       { expected_revision: work!.revision, title: draft.title, body: draft.body, requirement_version: work!.requirement_version, artifact_id: draft.artifact || null };
     const signature = JSON.stringify([path, fields]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
@@ -638,13 +646,29 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     while (placed.some(other => Math.abs(other.x - x) < 150 && Math.abs(other.y - y) < 150)) y += 160;
     return [...placed, { agent, x: Math.round(x), y: Math.round(y) }];
   }, []) : [];
-  const edges = visibleRelated.flatMap(node => {
+  type MapEdge = { from:string; to:string; kind:'requirement'|'dependency'|'output' };
+  const edges: MapEdge[] = [];
+  for (const node of visibleRelated) {
     const version = node.kind === 'artifact' ? artifactByKey.get(key(node))?.requirement_version : work?.requirement_version;
     const origin = visibleRequirements.find(other => other.version === version);
-    return origin ? [[key(origin), key(node)] as const] : [];
-  });
+    if (origin) edges.push({from:key(origin), to:key(node), kind:'requirement'});
+    if (node.kind === 'task') {
+      const task = work?.tasks.find(item => item.id === node.ref_id);
+      for (const id of task?.depends_on ?? []) {
+        const from = `task:${id}:`;
+        if (visibleByKey.has(from)) edges.push({from, to:key(node), kind:'dependency'});
+      }
+    } else {
+      const id = artifactByKey.get(key(node))?.source_task_id;
+      const from = `task:${id}:`;
+      if (id && visibleByKey.has(from)) edges.push({from, to:key(node), kind:'output'});
+    }
+  }
+  const relationLabel = { requirement: t.requirement, dependency: locale === 'zh-CN' ? '前置任务' : 'Prerequisite',
+    output: locale === 'zh-CN' ? '任务产出' : 'Task output' };
   const agentEdges = agentNodes.flatMap(node => (node.agent.task_ids ?? []).map(id => [`agent:${node.agent.agent_id}`, `task:${id}:`] as const));
-  const highlighted = hover ? new Set([hover, ...[...edges, ...agentEdges].flatMap(([a, b]) => a === hover ? [b] : b === hover ? [a] : [])]) : null;
+  const highlighted = hover ? new Set([hover, ...[...edges.map(edge => [edge.from,edge.to]), ...agentEdges]
+    .flatMap(([a, b]) => a === hover ? [b] : b === hover ? [a] : [])]) : null;
   function showOnBoard(node: Pick<SpaceNode, 'kind' | 'ref_id' | 'version'>, locate = true, origin: 'space' | 'desk' = 'space', opener = key(node)) {
     const enteringBoard = boardRef.current?.surface !== 'board';
     const card = addCard(node.kind, node.ref_id, node.version, false), current = boardRef.current;
@@ -840,8 +864,22 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   };
   const layoutLocked = busy || Boolean(editor || linksPanel || form || active || agentPanel || appearancePanel || restOpen || sessionPanel || deliveryPanel || recoveryPanel);
   function openForm(kind: NonNullable<typeof form>, opener = document.activeElement as HTMLElement | null) {
+    setStageParents([]);
     formOpener.current = opener;
     setForm(kind);
+  }
+  async function completeStage(taskId:string) {
+    if (!work || busy) return;
+    const key = [work.id,taskId,work.revision].join('/');
+    if (stageCommand.current?.key !== key) stageCommand.current = {key,request_id:crypto.randomUUID()};
+    setBusy(true); setError('');
+    try {
+      await client.post(`/api/v1/works/${work.id}/tasks/${taskId}/complete`, {
+        request_id:stageCommand.current.request_id, expected_revision:work.revision,
+      });
+      await refreshDeliveryWork(work.id);
+      stageCommand.current = null;
+    } catch (err) { setError(message(err)); } finally { setBusy(false); }
   }
   function closeForm() { setForm(null); setError(''); }
   useEffect(() => {
@@ -903,7 +941,10 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       <header className={`work-toolbar${inSpace ? ' is-desk-toolbar' : ''}`}><button className="work-back" onClick={back}><Icon name="back" />{t.back}</button><div className="work-heading"><span>{currentSurface}</span>{!inSpace && <h1 title={work.title}>{work.title}</h1>}</div>
         <WorkExecutionStatus key={work.id} client={client} workId={work.id} visible={visible} onOpen={openSessions}
           onActivity={(id,items)=>setWorkActivity(old => old?.id===id && JSON.stringify(old.items)===JSON.stringify(items) ? old : {id,items})}
-          onRequirement={version => { if (workRef.current?.id === work.id && workRef.current.requirement_version < version) void refreshDeliveryWork(work.id); }} />
+          onRequirement={(version, revision) => {
+            const current = workRef.current;
+            if (current?.id === work.id && (current.requirement_version < version || current.revision < revision)) void refreshDeliveryWork(work.id);
+          }} />
         <button ref={menuButton} className="work-icon-button" aria-label={t.actions} title={t.actions} aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}><Icon name="more" /></button>
         {menuOpen && <div className="work-menu" role="group" aria-label={t.actions}><button onClick={() => openSessions()}>{t.sessions}</button><button onClick={() => openDelivery()}>{t.delivery}</button><button onClick={openRecovery}>{t.recovery}</button><button onClick={() => { setRecoveryPanel(false); openForm('task', menuButton.current); setMenuOpen(false); }}>{t.newTask}</button><button onClick={() => { setRecoveryPanel(false); openForm('artifact', menuButton.current); setMenuOpen(false); }}>{t.newArtifact}</button></div>}</header>
       {!inSpace && <div className="work-tools"><button className="work-quiet" onClick={returnToSpace}><Icon name="back" />{t.returnSpace}</button><button className="work-quiet" ref={libraryButton} onClick={() => setLibraryOpen(open => !open)} aria-expanded={libraryOpen}><Icon name="library" />{t.addRelated}</button>
@@ -919,13 +960,25 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       {inSpace && <div className="work-desk-surface" ref={spaceSurface}>
         <WorkDesk key={work.id} work={work} canOpen={layoutReady} contents={deskContents} onContents={setDeskContents}
           onAssign={assignObject}
+          onAddStage={id => { openForm('task'); setStageParents([id]); }}
+          onCompleteStage={id => void completeStage(id)}
+          activity={workActivity?.id === work.id ? workActivity.items : undefined}
+          participants={roster?.workId === work.id ? roster.items : undefined}
+          outputs={work.artifacts.flatMap(a => a.source_task_id && a.source_run_id ?
+            [{task_id:a.source_task_id, artifact_id:a.id, version:a.version, title:a.title, run_id:a.source_run_id}] : [])}
+          onOpenRun={openSessions}
+          onRelations={() => {
+            if (!relationshipsOpen) toggleRelations();
+            requestAnimationFrame(() => spaceCanvas.current?.focus());
+          }}
           collaboration={<WorkDispatch client={client} workId={work.id} revision={work.revision} version={work.requirement_version}
+            onNewTask={() => openForm('task')} onParticipants={recordParticipants}
             tasks={work.tasks} artifacts={work.artifacts} visible={visible && !sessionPanel && !agentPanel && !restOpen && !deliveryPanel && !recoveryPanel && !form && !active}
             drafts={dispatchDrafts.current} opener={dispatchObject?.workId === work.id ? dispatchObject : null}
             onOpenRun={openSessions} onAgents={() => openAgents()} onManageSessions={()=>openSessions()} activity={workActivity?.id===work.id?workActivity.items:[]}
             onCreate={(taskId,fromSession) => { setSessionSetup({ workId:work.id, taskId, applicationId:fromSession?.application_id,
               storeId:fromSession?.store_id, scopeId:fromSession?.scope_id }); openSessions(undefined, document.activeElement as HTMLElement); }}
-            onRevision={revision => { const current=workRef.current; if(current?.id===work.id){const next={...current,revision:Math.max(current.revision,revision)};workRef.current=next;setWork(next);} }} />}
+            onRevision={revision => { const current=workRef.current; if(current?.id===work.id && current.revision<revision) void refreshDeliveryWork(work.id); }} />}
           previewArtifact={(artifact, mode) => <CardContent client={client} work={work} reading={false} compactPreview excerpt={mode === 'excerpt'}
             card={{ kind: 'artifact', ref_id: artifact.id, version: artifact.version, x: 0, y: 0, width: 0, height: 0, scroll: 0 }}
             onScroll={() => {}} />}
@@ -955,9 +1008,13 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
               onKeyDown={moveSpaceByKey} onPointerDown={e => { if (e.target === e.currentTarget || (e.target as Element).closest('.work-space-world') && !(e.target as Element).closest('button')) spaceStart(e); }}
               onPointerMove={spaceMove} onPointerUp={e => { if (spaceDrag.current && !spaceDrag.current.node) spaceEnd(e); }} onPointerCancel={() => { spaceDrag.current = null; }}>
               <div className="work-space-world" style={{ transform: `translate(calc(50% + ${space.viewport.x}px), calc(50% + ${space.viewport.y}px)) scale(${space.viewport.zoom})` }}>
-                <svg className="work-space-links" aria-hidden="true">{edges.map(([a, b]) => {
-                  const origin = visibleByKey.get(a)!, node = visibleByKey.get(b)!;
-                  return <path key={`${a}:${b}`} d={curve(origin, node)} className={highlighted ? (highlighted.has(a) && highlighted.has(b) ? 'lit' : 'dim') : ''} />;
+                <svg className="work-space-links" aria-hidden="true">{edges.map(({from,to,kind}) => {
+                  const origin = visibleByKey.get(from)!, node = visibleByKey.get(to)!;
+                  const lit = hover === from || hover === to;
+                  return <g key={`${kind}:${from}:${to}`}><path data-relation={kind} d={curve(origin, node)}
+                    className={hover ? (lit ? 'lit' : 'dim') : ''} />
+                    {lit && <text className="work-relation-caption" x={(origin.x+node.x)/2} y={(origin.y+node.y)/2-6}>{relationLabel[kind]}</text>}
+                  </g>;
                 })}
             {relationshipsOpen && agentNodes.flatMap(node => (node.agent.task_ids ?? []).flatMap(id => {
               const task = visibleNodes.find(item => item.kind === 'task' && item.ref_id === id);
@@ -1097,6 +1154,12 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       {error && <p role="alert">{error}</p>}
       <label>{form === 'work' ? t.name : t.titleField}<input autoFocus required maxLength={200} value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} /></label>
       {form !== 'artifact' && <label>{form === 'work' ? t.owner : t.assignee}<input required={form === 'work'} maxLength={120} value={draft.owner} onChange={e => setDraft({ ...draft, owner: e.target.value })} /></label>}
+      {form === 'task' && Boolean(work?.tasks.length) && <details open={stageParents.length>0 || undefined} className="work-stage-parents">
+        <summary>{locale === 'zh-CN' ? '前置阶段' : 'Preceding stages'}{stageParents.length ? ` · ${stageParents.length}` : ''}</summary>
+        <p>{locale === 'zh-CN' ? '勾选的阶段全部完成后，此卡可以开始。留空表示从主任务直接分支。' : 'This stage opens after all selected predecessors finish. Leave empty to branch from the main task.'}</p>
+        {work!.tasks.map(task=><label key={task.id}><input type="checkbox" checked={stageParents.includes(task.id)} onChange={event=>
+          setStageParents(old=>event.target.checked ? [...old,task.id] : old.filter(id=>id!==task.id))}/>{task.title}</label>)}
+      </details>}
       {form === 'artifact' && <label>{t.versionOf}<select value={draft.artifact} onChange={e => setDraft({ ...draft, artifact: e.target.value })}><option value="">{t.standalone}</option>{work?.artifacts.filter((a, i, all) => all.findIndex(x => x.id === a.id) === i).map(a => <option value={a.id} key={a.id}>{a.title}</option>)}</select></label>}
       <label>{form === 'work' ? t.requirement : t.body}<textarea required={form !== 'task'} maxLength={100000} rows={12} value={draft.body} onChange={e => setDraft({ ...draft, body: e.target.value })} /></label>
       {form === 'artifact' && <small>{t.manual} · {t.basedOn} v{work?.requirement_version}</small>}

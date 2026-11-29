@@ -12,6 +12,56 @@ const work = { id: 'show', title: 'Podcast opening', owner: 'Production',
 
 afterEach(cleanup);
 
+it('shows requests for attention separately without reordering parallel stages and opens exact runs and outputs',()=>{
+  const onOpenRun=vi.fn(),onAssign=vi.fn(),onOpen=vi.fn(),onRelations=vi.fn();
+  const now='2026-11-29T00:00:00Z';
+  render(<WorkDesk work={{...work,tasks:[{id:'waiting',title:'Unassigned task'},{id:'sound',title:'Mix cue',assignee:'Alex'},{id:'cut',title:'Final cut'}]}}
+    activity={[{id:'done',session_id:'s2',task_id:'cut',state:'COMPLETED',provider:'CODEX',requirement_version:1,updated_at:now},
+      {id:'question',session_id:'s1',task_id:'sound',state:'WAITING_INPUT',provider:'CODEX',requirement_version:2,updated_at:now}]}
+    participants={[{id:'s1',task_id:'sound',name:'Ubuntu Codex'},{id:'s2',task_id:'cut',name:'Windows Codex'}]}
+    outputs={[{run_id:'done',task_id:'cut',artifact_id:'edit',title:'Cut export',version:4}]}
+    canOpen contents={{open:true,allTasks:false,allArtifacts:false}} onContents={vi.fn()} continueButton={createRef()} onContinue={vi.fn()}
+    previewArtifact={()=>null} onOpen={onOpen} onCreate={vi.fn()} onAssign={onAssign} onOpenRun={onOpenRun} onRelations={onRelations}/>);
+  const rows=within(screen.getByRole('region',{name:'Tasks'})).getAllByRole('listitem');
+  expect(screen.getByText('Needs your attention')).toBeTruthy();
+  expect(within(rows[1]).getByRole('button',{name:'Mix cue'})).toBeTruthy();
+  expect(within(rows[1]).getByText(/Owner · Alex/)).toBeTruthy();
+  fireEvent.click(within(rows[1]).getByRole('button',{name:/Answer question.*Ubuntu Codex/}));
+  expect(onOpenRun).toHaveBeenCalledWith({sessionId:'s1',runId:'question'});
+  expect(within(rows[0]).getByText('No recorded execution')).toBeTruthy();
+  expect(rows[0].getAttribute('data-linked')).toBe('false');
+  fireEvent.click(within(rows[0]).getByRole('button',{name:/Assign task/}));
+  expect(onAssign).toHaveBeenCalledWith({kind:'task',id:'waiting',label:'Unassigned task'});
+  fireEvent.click(within(rows[2]).getByRole('button',{name:'Cut export v4'}));
+  expect(onOpen).toHaveBeenCalledWith({kind:'artifact',ref_id:'edit',version:4},'task-output:cut:edit:4');
+  fireEvent.click(screen.getByRole('button',{name:'Open relationship map'}));
+  expect(onRelations).toHaveBeenCalledOnce();
+});
+
+it('keeps parallel stages, previews a real dependency join and leaves completion under explicit control',()=>{
+  const complete=vi.fn(),add=vi.fn();
+  render(<WorkDesk work={{...work,tasks:[
+    {id:'merge',title:'Master export',depends_on:['video','audio'],stage:{state:'WAITING',plan_state:'WAITING',planned_agent:'Linux editor'}},
+    {id:'audio',title:'Audio stem',depends_on:[],stage:{state:'ACTIVE'}},
+    {id:'video',title:'Video stem',depends_on:[],stage:{state:'COMPLETED'}},
+  ]}} participants={[]} activity={[]} canOpen contents={{open:true,allTasks:false,allArtifacts:false}}
+    onContents={vi.fn()} continueButton={createRef()} onContinue={vi.fn()} previewArtifact={()=>null} onOpen={vi.fn()} onCreate={vi.fn()}
+    onCompleteStage={complete} onAddStage={add}/>);
+  const layers=within(screen.getByRole('region',{name:'Tasks'})).getAllByRole('list');
+  const roots=within(layers[0]).getAllByRole('listitem'),child=within(layers[1]).getByRole('listitem');
+  expect(roots.map(node=>node.getAttribute('data-stage-node'))).toEqual(['audio','video']);
+  expect(child.getAttribute('data-stage-node')).toBe('merge');
+  fireEvent.click(within(roots[0]).getByRole('button',{name:'Complete stage'}));
+  expect(complete).toHaveBeenCalledWith('audio');
+  fireEvent.click(within(roots[1]).getByRole('button',{name:'Add next stage'}));
+  expect(add).toHaveBeenCalledWith('video');
+  expect(within(child).queryByText(/Linux editor/)).toBeNull();
+  fireEvent.click(within(child).getByRole('button',{name:'Preview plan'}));
+  expect(within(child).getByText(/Planned agent Linux editor/)).toBeTruthy();
+  fireEvent.click(within(child).getByRole('button',{name:'Video stem'}));
+  expect(document.activeElement).toBe(within(roots[1]).getByRole('button',{name:'Video stem'}));
+});
+
 it('reads only the newest artifact on entry and peeks at other versions on demand', () => {
   const onOpen = vi.fn();
   const previewArtifact = vi.fn((entry: WorkArtifactEntry, mode?: 'excerpt') => <p>

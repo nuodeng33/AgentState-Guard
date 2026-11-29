@@ -703,6 +703,36 @@ class MigrationEngine:
             ALTER TABLE work_acceptances ADD COLUMN approved_review_id TEXT REFERENCES work_reviews(id);
             """, """ALTER TABLE work_acceptances DROP COLUMN approved_review_id;
             DROP TABLE work_context_sharing;"""))
+        self.register(Migration(22, "Work task stage completions",
+            """CREATE TABLE work_stage_completions (
+                task_id TEXT PRIMARY KEY REFERENCES work_tasks(id),
+                work_id TEXT NOT NULL REFERENCES works(id),
+                completed_at TEXT NOT NULL, requirement_version INTEGER NOT NULL,
+                assignee TEXT, source TEXT NOT NULL CHECK(source IN ('MANUAL','AUTHORIZED_RUN')),
+                run_id TEXT UNIQUE REFERENCES work_runs(id), snapshot_json TEXT NOT NULL,
+                CHECK ((source='MANUAL' AND run_id IS NULL) OR (source='AUTHORIZED_RUN' AND run_id IS NOT NULL))
+            );
+            CREATE INDEX work_stage_completions_work ON work_stage_completions(work_id);
+            """, "DROP TABLE work_stage_completions;"))
+        self.register(Migration(23, "Preauthorized Work stage plans",
+            """CREATE TABLE work_stage_plans (
+                id TEXT PRIMARY KEY, work_id TEXT NOT NULL REFERENCES works(id),
+                requirement_version INTEGER NOT NULL, sharing_json TEXT NOT NULL,
+                state TEXT NOT NULL, reason_code TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX work_stage_plan_active ON work_stage_plans(work_id)
+                WHERE state IN ('ACTIVE','HELD');
+            CREATE TABLE work_stage_steps (
+                plan_id TEXT NOT NULL REFERENCES work_stage_plans(id), task_id TEXT NOT NULL REFERENCES work_tasks(id),
+                session_id TEXT NOT NULL REFERENCES work_sessions(id), instruction TEXT NOT NULL,
+                deps_json TEXT NOT NULL, approval_digest TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
+                state TEXT NOT NULL, reason_code TEXT NOT NULL, session_revision INTEGER, activated_at TEXT,
+                run_id TEXT UNIQUE REFERENCES work_runs(id), PRIMARY KEY(plan_id,task_id)
+            );
+            CREATE INDEX work_stage_step_state ON work_stage_steps(state,plan_id);
+            """, """DROP TABLE work_stage_steps;
+            DROP TABLE work_stage_plans;"""))
 
     def register(self, migration: Migration) -> None:
         self._migrations[migration.version] = migration

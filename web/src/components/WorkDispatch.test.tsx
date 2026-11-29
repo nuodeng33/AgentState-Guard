@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiActionError, type ApiClient } from '../api/client';
 import WorkDispatch, { DispatchDrafts } from './WorkDispatch';
@@ -27,6 +27,58 @@ const fixture = () => {
 };
 afterEach(cleanup);
 describe('Work dispatch',()=>{
+  it('refreshes an archived participant on the visible desk without losing the written instruction',async()=>{
+    vi.useFakeTimers();
+    try{
+      const {props,sessions}=fixture(), changed=vi.fn();
+      await act(async()=>{render(<WorkDispatch {...props} onParticipants={changed}/>);});
+      fireEvent.click(screen.getByRole('button',{name:/Assign to windows/i}));
+      fireEvent.change(screen.getByLabelText('Work instruction'),{target:{value:'Keep this instruction'}});
+      sessions[0].state='ARCHIVED';
+      await act(async()=>{await vi.advanceTimersByTimeAsync(8000);});
+      expect(screen.queryByRole('button',{name:/Assign to windows/i})).toBeNull();
+      expect((screen.getByLabelText('Work instruction') as HTMLTextAreaElement).value).toBe('Keep this instruction');
+      expect((screen.getByRole('button',{name:'Review instruction'}) as HTMLButtonElement).disabled).toBe(true);
+      expect(changed).toHaveBeenLastCalledWith('w',[{id:'ubuntu',task_id:'task',name:'ubuntu'}]);
+    }finally{vi.useRealTimers();}
+  });
+  it('publishes only loaded non-archived participants from this Work without notifying again on draft edits',async()=>{
+    const {props,sessions}=fixture();
+    sessions[1].state='ARCHIVED';
+    const changed=vi.fn();
+    const view=render(<WorkDispatch {...props} onParticipants={changed}/>);
+    await waitFor(()=>expect(changed).toHaveBeenCalledWith('w',[{id:'windows',task_id:'task',name:'windows'}]));
+    fireEvent.change(screen.getByLabelText('Work instruction'),{target:{value:'Keep this draft'}});
+    view.rerender(<WorkDispatch {...props} onParticipants={(w,p)=>changed(w,p)}/>);
+    expect(changed).toHaveBeenCalledTimes(1);
+    view.rerender(<WorkDispatch {...props} workId="different" onParticipants={changed}/>);
+    await screen.findByRole('button',{name:'Reload recipients'});
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button',{name:/Assign to windows/i})).toBeNull();
+  });
+  it('offers a first task or agent in the empty workspace without showing a disabled form',async()=>{
+    const {props,sessions}=fixture();
+    sessions.length=0;
+    const onNewTask=vi.fn();
+    render(<WorkDispatch {...props} tasks={[]} onNewTask={onNewTask}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Create task'}));
+    expect(onNewTask).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText('Work instruction')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Write a draft'}));
+    expect(screen.getByLabelText('Work instruction')).toBeTruthy();
+  });
+  it('shows the message in its confirmation and opens the waiting question for this session',async()=>{
+    const {props}=fixture();
+    const view=render(<WorkDispatch {...props}/>);
+    fireEvent.click(await screen.findByRole('button',{name:/Assign to windows/i}));
+    fireEvent.change(screen.getByLabelText('Work instruction'),{target:{value:'Check the timing at the end'}});
+    fireEvent.click(screen.getByRole('button',{name:'Review instruction'}));
+    expect(screen.getByText('Check the timing at the end')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Edit assignments'}));
+    view.rerender(<WorkDispatch {...props} activity={[{id:'r',session_id:'windows',task_id:'task',state:'WAITING_INPUT',provider:'CODEX',updated_at:'2026-11-29T12:00:00Z',requirement_version:1}]}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Answer question'}));
+    expect(props.onOpenRun).toHaveBeenCalledWith({sessionId:'windows',runId:'r'});
+  });
   it('dispatches and starts an authorized WSL session in one request; uncertain receipts reuse the frozen command',async()=>{
     const {props,post,sessions}=fixture();
     Object.assign(sessions[0],{state:'DISCONNECTED',dispatch_readiness:{state:'UNAVAILABLE',reason_code:'SESSION_RECONCILIATION_REQUIRED'}});

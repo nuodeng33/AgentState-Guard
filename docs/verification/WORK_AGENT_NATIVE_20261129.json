@@ -74,6 +74,36 @@
     "owner_acceptance_id": "aaf49d4c-ce6f-442a-af1d-c20dbdd89a89",
     "premature_acceptance_rejected_on_each_submission": true
   },
+  "automatic_stage_plan": {
+    "scope": "One isolated Work with context sharing enabled. Codex had write access to a dedicated fixture directory. DSH had a separate read-only text-review scope.",
+    "plan_id": "c8d7193d-1770-42c2-bee4-0f1591100b93",
+    "plan_state": "COMPLETED",
+    "dispatch": "One plan authorization started both runs. Replaying the same authorization returned the same plan and did not create another run.",
+    "steps": [
+      {
+        "provider": "CODEX",
+        "run_id": "b551d525-6870-46cd-9e28-ab97823d42e7",
+        "run_count": 1,
+        "activated_at": "2026-11-29T12:57:15.486556Z",
+        "run_completed_at": "2026-11-29T12:57:31.275550Z",
+        "file_result": "AVAILABLE",
+        "tool_events": 6,
+        "fixture_file_and_model_output_matched": true
+      },
+      {
+        "provider": "DEEPSEEK_HARNESS",
+        "run_id": "56594f0f-02fe-4e31-8975-1ce6a42a265f",
+        "run_count": 1,
+        "activated_at": "2026-11-29T12:57:31.724468Z",
+        "run_completed_at": "2026-11-29T12:57:33.362042Z",
+        "file_result": "AVAILABLE",
+        "tool_events": 0,
+        "complete_predecessor_code_in_model_output": true,
+        "complete_code_in_own_instruction": false,
+        "full_code_present_in_any_single_predecessor_excerpt": false
+      }
+    ]
+  },
   "ubuntu_wsl": {
     "explicit_source_start_and_connect": "SUCCEEDED",
     "native_codex_managed_scope_handshake": "READY",

@@ -6,6 +6,7 @@ import {
 } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
 import WorkSharedContext from './WorkSharedContext';
+import WorkStagePlan, {type StageTask} from './WorkStagePlan';
 import DispatchWakeStatus, { dispatchFailure, wakeLabel, type WakeKind } from './DispatchWakeStatus';
 import { formatDateTime } from '../i18n/format';
 import type { ExecutionTarget, WorkRunActivity } from './WorkExecutionStatus';
@@ -36,21 +37,43 @@ export class DispatchDrafts {
 }
 const protectedRow = (row: Assignment) => Boolean(row.command || row.run || row.pending);
 const sessionName = (item: WorkSession, source?: string) => (item.nickname || item.provider) + ' · ' + (source || item.source_id) + ' · ' + item.id.slice(0, 8);
+type Participant = { id:string; task_id:string|null; name:string };
+function memberLabel(item:WorkSession, names:Record<string,string>) {
+  const provider = item.provider === 'CODEX' ? 'Codex' : item.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : item.provider;
+  const environment = item.source_id === 'local' && /^[a-z]:/i.test(item.scope_root || '')
+    ? 'Windows' : names[item.source_id] || item.source_id;
+  return item.nickname || environment + ' ' + provider;
+}
+const marks = {
+  person: 'M15 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0a4 4 0 1 1 8 0 M18 7h4m-2-2v4',
+  write: 'M4 20l4-1 11-11-3-3L5 16l-1 4 M14 7l3 3 M12 20h8',
+  send: 'M21 3 3 10l7 3 3 8 8-18 M10 13 21 3',
+  arrow: 'M3 12h17m-6-6 6 6-6 6',
+  check: 'm4 12 5 5L20 6',
+  reply: 'M4 11h10a6 6 0 0 1 6 6v2 M9 6l-5 5 5 5',
+};
+function Mark({name}:{name:keyof typeof marks}) {
+  return <svg aria-hidden="true" className="dispatch-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={marks[name]}/></svg>;
+}
 
 export default function WorkDispatch({ client, workId, version, revision, drafts, tasks, artifacts, visible,
-  onCreate, onAgents, onManageSessions, onOpenRun, onRevision, opener, activity }: {
+  onCreate, onAgents, onManageSessions, onOpenRun, onRevision, onNewTask, onParticipants, opener, activity }: {
   client: ApiClient; workId: string; version: number; revision: number; drafts: DispatchDrafts;
-  tasks: { id: string; title: string }[]; artifacts: { id: string; title: string; version: number }[];
+  tasks: StageTask[]; artifacts: { id: string; title: string; version: number }[];
   visible: boolean; onCreate: (taskId?: string, fromSession?: WorkSession) => void; onAgents: () => void;
   onOpenRun: (target: ExecutionTarget) => void; onRevision: (revision: number) => void;
   onManageSessions: () => void; activity: WorkRunActivity[];
+  onNewTask?: () => void;
+  onParticipants?: (workId:string, participants:Participant[]) => void;
   opener?: { value: DispatchObject; nonce: number } | null;
 }) {
   const { locale } = useI18n(); const zh = locale === 'zh-CN'; const l = (en: string, cn: string) => zh ? cn : en;
   const base = executionBase(workId);
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(workId, version));
-  const [sessions, setSessions] = useState<WorkSession[]>([]);
-  const [sourceNames, setSourceNames] = useState<Record<string,string>>({});
+  const [catalog, setCatalog] = useState<{work:string; items:WorkSession[]; names:Record<string,string>} | null>(null);
+  const sessions = catalog?.work === workId ? catalog.items : [];
+  const sourceNames = catalog?.work === workId ? catalog.names : {};
+  const published = useRef('');
   const displayRecipient = (item:WorkSession) => sessionName(item, sourceNames[item.source_id]);
   const [more, setMore] = useState(false); const [page, setPage] = useState(0);
   const [sharing, setSharing] = useState<boolean | null>(null);
@@ -59,6 +82,8 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   const [catalogState, setCatalogState] = useState<'loading'|'ready'|'error'>('loading');
   const [refresh, setRefresh] = useState(0); const [notice, setNotice] = useState('');
   const [confirmation, setConfirmation] = useState<string[] | null>(null);
+  const [drafting, setDrafting] = useState(false);
+  const [customizing, setCustomizing] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const alive = useRef(true); const [sharingError, setSharingError] = useState(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -86,8 +111,13 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       session: object?.kind === 'task' && sessions.find(item => item.id === row.session)?.task_id !== object.id ? '' : row.session,
     })) }));
     change(old => old.rows.length ? old : { ...old, rows: [freshRow()] });
-    requestAnimationFrame(() => input.current?.focus());
+    setDrafting(true);
+    requestAnimationFrame(() => {
+      input.current?.focus({preventScroll:true});
+      if (window.matchMedia?.('(max-width: 720px)').matches) input.current?.scrollIntoView?.({block:'center'});
+    });
   }
+  useEffect(() => { setPage(0); setConfirmation(null); setCustomizing(false); setDrafting(false); }, [workId]);
   useEffect(() => {
     if (!opener || draft.opened === opener.nonce) return;
     change(old => ({ ...old, opened: opener.nonce }));
@@ -96,30 +126,50 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   }, [opener]);
   useEffect(() => {
     if (!visible) return;
-    let live = true;
+    let live = true, timer:ReturnType<typeof setTimeout>;
     setCatalogState('loading');
-    void client.get<ExecutionPage<unknown>>(base + '/sessions?limit=50&offset=' + page * 50).then(result => {
-      if (!live) return;
-      if (!Array.isArray(result.items)) throw new Error('INVALID_SESSION_LIST');
-      const values = result.items.map(normalizeSession);
-      if (values.some(item => item.work_id !== workId)) throw new Error('WRONG_WORK');
-      setSessions(old => page ? [...old.filter(item => !values.some(next => next.id === item.id)), ...values] : values);
-      setMore(result.has_more); setCatalogState('ready');
-    }).catch(() => { if (live) setCatalogState('error'); });
-    return () => { live = false; };
+    const sources=client.get<{items:{source_id:string;label:string}[]}>('/api/v1/discovery/sources').catch(()=>null);
+    async function read() {
+      try {
+        const pages=await Promise.all(Array.from({length:page+1},(_,i)=>
+          client.get<ExecutionPage<unknown>>(base+'/sessions?limit=50&offset='+i*50)));
+        const sourceList=await sources;
+        if(!live)return;
+        if(pages.some(p=>!Array.isArray(p.items)))throw Error('INVALID_SESSION_LIST');
+        const byId=new Map<string,WorkSession>();
+        for(const result of pages)for(const value of result.items){
+          const s=normalizeSession(value);
+          if(s.work_id!==workId)throw Error('WRONG_WORK');
+          byId.set(s.id,s);
+        }
+        const names=sourceList && Array.isArray(sourceList.items) ? Object.fromEntries(sourceList.items.map(s=>[s.source_id,s.label])) : {};
+        setCatalog({work:workId, items:[...byId.values()], names});
+        setMore(pages[pages.length-1].has_more);setCatalogState('ready');
+      }catch{if(live)setCatalogState('error');}
+      if(live)timer=setTimeout(poll,8000);
+    }
+    function poll(){
+      if(document.visibilityState==='hidden')timer=setTimeout(poll,8000);
+      else void read();
+    }
+    void read();
+    return () => { live = false; clearTimeout(timer); };
   }, [client, base, workId, page, refresh, visible]);
+  useEffect(() => {
+    if (!onParticipants || !visible || catalog?.work !== workId) return;
+    const members = catalog.items.filter(s=>s.status!=='ARCHIVED').map(s=>({id:s.id,task_id:s.task_id,name:memberLabel(s,catalog.names)}));
+    const identity = JSON.stringify([workId,members]);
+    if (identity !== published.current) { published.current = identity; onParticipants(workId,members); }
+  }, [catalog, onParticipants, visible, workId]);
   useEffect(() => {
     if (!visible) return;
     let live = true;
-    void client.get<{items:{source_id:string;label:string}[]}>('/api/v1/discovery/sources').then(result=>{
-      if(live && Array.isArray(result.items))setSourceNames(Object.fromEntries(result.items.map(item=>[item.source_id,item.label])));
-    }).catch(()=>{});
     void client.get<{enabled: boolean}>(base + '/context-sharing').then(value => {
       if (typeof value.enabled !== 'boolean') throw new Error('INVALID_GRANT');
       if (live) {setSharing(value.enabled); setSharingError(false);}
     }).catch(() => {if (live) {setSharing(null); setSharingError(true);}});
     return () => { live = false; };
-  }, [client, base, visible, refresh]);
+  }, [client, base, visible, revision, refresh]);
   async function grant() {
     if (grantLock.current || sharing === null) return;
     grantLock.current=true; setGrantBusy(true); setConfirmation(null);
@@ -148,6 +198,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       const result=await client.post<{rows:{session_id:string;input:string}[]}>(base+'/division-preview',{instruction:draft.instruction,session_ids:recipients});
       if (!Array.isArray(result.rows) || result.rows.length!==recipients.length || result.rows.some((r,i)=>r.session_id!==recipients[i] || !r.input?.trim())) throw new Error('INVALID_DRAFT');
       change(old=>({...old, rows:old.rows.map(row=>row.run?row:{...row,text:result.rows.find(r=>r.session_id===row.session)!.input,preview:undefined})}));
+      if(alive.current)setCustomizing(true);
     } catch(err) {if(alive.current)setNotice(reason(err));}
     finally {busyLock.current=false;if(alive.current)setBusy(false);}
   }
@@ -173,7 +224,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       const result=await client.post<{run_id:string;session_id:string;revision:number}>(endpoint,command);
       if(!result.run_id || result.session_id!==row.session)throw new Error('INVALID_RECEIPT');
       editRow(row.key,old=>({...old,pending:false,run:result.run_id}));
-      if(alive.current)setSessions(old=>old.map(item=>item.id===row.session?{...item,revision:Math.max(item.revision,result.revision)}:item));
+      if(alive.current)setCatalog(old=>old?.work===workId ? {...old, items:old.items.map(item=>item.id===row.session?{...item,revision:Math.max(item.revision,result.revision)}:item)} : old);
     } catch(err) {
       const rejected=err instanceof ApiActionError && err.status>=400 && err.status<500;
       editRow(row.key,old=>({...old,pending:false,error:reason(err),command:rejected?undefined:command,
@@ -207,8 +258,9 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
     });
   }
   const relevantActivity=activity.filter(item => draft.object?.kind!=='task' || item.task_id===draft.object.id);
-  const outstanding=relevantActivity.filter(item=>runIsActive(item.state) || ['FAILED','INTERRUPTED'].includes(item.state));
-  const finished=relevantActivity.filter(item=>!runIsActive(item.state));
+  const outstanding=relevantActivity.filter(item=>(runIsActive(item.state) || ['FAILED','INTERRUPTED','UNCERTAIN'].includes(item.state)) &&
+    (draft.object?.kind==='task' || draft.rows.some(row=>row.session===item.session_id)));
+  const finished=relevantActivity.filter(item=>['COMPLETED','CANCELLED'].includes(item.state));
   const stateName = (state:string) => ({
     COMPLETED:l('Execution ended','执行已结束'), CANCELLED:l('Stopped','已停止'),
     WAITING_INPUT:l('Needs input','等你回答'), WAITING_APPROVAL:l('Needs approval','等你审批'),
@@ -218,18 +270,39 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
     READY:l('Ready for work','可派工'), CONNECTING:l('Connecting','正在连接'),
     DISCONNECTED:l('Disconnected','已断开'), UNAVAILABLE:l('Unavailable','不可用'),
   } as Record<string,string>)[state] || state;
-  function participantName(item: WorkSession) {
-    const provider = item.provider === 'CODEX' ? 'Codex' : item.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : item.provider;
-    const environment = item.source_id === 'local' && /^[a-z]:/i.test(item.scope_root || '')
-      ? 'Windows' : (sourceNames[item.source_id] || item.source_id);
-    return item.nickname || environment + ' ' + provider;
+  const participantName = (item:WorkSession) => memberLabel(item, sourceNames);
+  const selectedNames = nextRows.map(row=>sessions.find(s=>s.id===row.session)).filter((s):s is WorkSession=>Boolean(s)).map(participantName);
+  const step = confirmation || (draft.rows.length && !ready.length) ? 2 : nextRows.length ? 1 : 0;
+  const showComposer = participants.length > 0 || drafting || draft.instruction.length > 0 || draft.rows.some(row=>row.session);
+  const boundTarget = (recipient?:WorkSession) => draft.object?.label || tasks.find(task=>task.id===recipient?.task_id)?.title || l('Entire work','整个工作');
+  const targetLabel = draft.object?.label || [...new Set(nextRows.map(row=>boundTarget(sessions.find(s=>s.id===row.session))))].join('、') || l('Entire work','整个工作');
+  function activityButton(item:WorkRunActivity) {
+    const recipient=sessions.find(session=>session.id===item.session_id);
+    const task=tasks.find(task=>task.id===item.task_id);
+    const action = item.state==='WAITING_INPUT' ? l('Answer question','回答问题') : item.state==='WAITING_APPROVAL' ? l('Review request','处理审批')
+      : item.state==='COMPLETED' ? l('View result','查看成果') : ['FAILED','INTERRUPTED','UNCERTAIN'].includes(item.state) ? l('Inspect execution','核对执行') : l('View progress','查看进度');
+    return <li key={item.id}><span><strong>{recipient ? participantName(recipient) : item.provider}</strong> · {task?.title || l('Entire work','整个工作')}
+      <small>{stateName(item.state)} · {formatDateTime(item.updated_at,locale)}</small></span>
+      <button type="button" onClick={()=>onOpenRun({sessionId:item.session_id,runId:item.id})}>{action} <span aria-hidden="true">↗</span></button></li>;
   }
   return <section className="desk-command" aria-label={l('Work coordination','工作协作')}>
-    <header><h2>{l('Collaborators','协作成员')}</h2>
+    <header><h2>{l('Dispatch work','派工')}</h2>
       <button type="button" className="desk-add" disabled={busy} onClick={()=>onCreate(draft.object?.kind==='task'?draft.object.id:undefined)}>
         <span aria-hidden="true">＋ </span>{l('Add agent','加入 Agent')}
       </button>
     </header>
+    <ol className="dispatch-route" aria-label={l('Dispatch steps','派工步骤')}>
+      {([['person',l('Choose agent','派给谁')],['write',l('Give instructions','做什么')],['send',l('Confirm dispatch','确认派发')]] as const).map(([icon,label],index)=>
+        <li key={icon} aria-current={index===step?'step':undefined} className={index<step?'dispatch-done':undefined}>
+          <Mark name={index<step?'check':icon}/><span>{label}</span>{index<2 && <Mark name="arrow"/>}
+        </li>)}
+    </ol>
+    {catalogState==='ready' && !participants.length && <div className="dispatch-empty">
+      <Mark name="person"/><div><strong>{l('Choose who will do the work','先接入负责这项工作的 Agent')}</strong>
+      <small>{tasks.length ? l('Add an agent above and choose the task it can work on.','点「加入 Agent」，选择它要负责的任务。') : l('Add an agent to this work, or create its first task.','可以先加入 Agent，也可以先建一个任务。')}</small></div>
+      {!tasks.length && onNewTask && <button type="button" onClick={onNewTask}>{l('Create task','创建任务')}</button>}
+      {!drafting && !draft.instruction && <button type="button" onClick={()=>{setDrafting(true);requestAnimationFrame(()=>input.current?.focus());}}>{l('Write a draft','先写指令')}</button>}
+    </div>}
     {participants.length > 0 && <div className="dispatch-roster" role="group" aria-label={l('Choose participants','选择协作成员')}>
       {(allParticipants ? participants : participants.slice(0,6)).map(item => {
         const selected = nextRows.some(row=>row.session===item.id);
@@ -256,13 +329,9 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       })}
       {participants.length>6 && <button type="button" onClick={()=>setAllParticipants(!allParticipants)}>{allParticipants?l('Show fewer','收起'):l('Show all','全部成员')+' · '+participants.length}</button>}
     </div>}
-    {outstanding.length>0 && <ul className="dispatch-activity" aria-label={l('Shared progress','共享进度')}>{outstanding.map(item=>{
-      const recipient=sessions.find(session=>session.id===item.session_id);
-      const task=tasks.find(task=>task.id===item.task_id);
-      return <li key={item.id}><span>{task?.title||l('Entire work','整个工作')} · {recipient ? participantName(recipient) : item.provider}</span>
-        <button type="button" onClick={()=>onOpenRun({sessionId:item.session_id,runId:item.id})}>{stateName(item.state)} ↗</button></li>;
-    })}</ul>}
-    <div className="dispatch-compose">
+    {outstanding.length>0 && <ul className="dispatch-activity" aria-label={l('Shared progress','共享进度')}>{outstanding.map(activityButton)}</ul>}
+    {showComposer && ready.length>0 && !confirmation && <div className="dispatch-compose">
+    {selectedNames.length>0 && <div className="dispatch-to"><Mark name="send"/><span>{l('To','收件人')} <strong>{selectedNames.join('、')}</strong></span><Mark name="arrow"/><span>{targetLabel}</span></div>}
     <textarea ref={input} aria-label={l('Work instruction','工作指令')} placeholder={(nextRows.length ? l('Write an instruction for the selected agents…','给选中的 Agent 写一条指令…') : participants.length ? l('Choose an agent above, then give an instruction…','点选上方成员，告诉它要做什么…') : l('Add an agent or draft its first instruction…','加入 Agent，或先写下第一条指令…'))}
       value={draft.instruction} disabled={busy || fixed} maxLength={4000} rows={2} onChange={e=>edit(old=>({...old,instruction:e.target.value,rows:old.rows.map(row=>({...row,preview:undefined}))}))}/>
 <div className="dispatch-compose-foot">    <label className="dispatch-object"><select aria-label={l('Work object','工作对象')} value={objectKey(draft.object)} disabled={busy||fixed}
@@ -271,16 +340,16 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       {opts.map(obj=><option key={objectKey(obj)} value={objectKey(obj)}>{obj.label}{obj.version ? ' · v'+obj.version : ''}</option>)}
     </select></label>
 <small>{l('Requirement','要求')} v{draft.version}</small>
-      {!confirmation && <button type="button" className="desk-send" disabled={busy||fixed||stale||catalogState!=='ready'||ready.length===0||!ready.every(valid)||grantBusy}
+      {nextRows.length>0 && <button type="button" className="desk-send" disabled={busy||fixed||stale||catalogState!=='ready'||ready.length===0||!ready.every(valid)||grantBusy}
         onClick={()=>setConfirmation(ready.map(row=>row.key))}>{ready.length>1 ? l('Review parallel dispatch','核对并行派发') : l('Review instruction','核对指令')}</button>}
-    </div></div>
+    </div></div>}
     {stale && <p>{l('Draft requirement','草稿依据要求')} v{draft.version} · {l('Current','当前')} v{version} <button type="button" disabled={busy||fixed} onClick={()=>edit(old=>({...old,version,rows:old.rows.map(row=>({...row,preview:undefined}))}))}>{l('Use current version','采用当前版本')}</button></p>}
-    <div className="dispatch-assignments">{draft.rows.filter(row=>row.session).map(row=>{
+    <div className="dispatch-assignments">{draft.rows.filter(row=>row.session && !confirmation?.includes(row.key)).map(row=>{
       const recipient=sessions.find(s=>s.id===row.session); const locked=busy||protectedRow(row);
       return <div className="dispatch-assignment" key={row.key}>
         {!single && <strong className="dispatch-row-label">{recipient ? participantName(recipient) : row.session}</strong>}
-        {recipient && <small className="dispatch-binding">{tasks.find(task=>task.id===recipient.task_id)?.title || l('Entire work','整个工作')} · {recipient.provider==='DEEPSEEK_HARNESS'?l('Text review only','仅文本复核'):recipient.read_only?l('Read only','只读'):l('Scoped write','范围内写入')} · {recipient.scope_root || recipient.scope_id}</small>}
-        {(!single || row.text) && <textarea rows={2} maxLength={4000} aria-label={l('Individual instruction','分工指令')} disabled={locked} value={row.text}
+        {recipient && (row.text || row.preview) && <small className="dispatch-binding">{boundTarget(recipient)} · {recipient.provider==='DEEPSEEK_HARNESS'?l('Text review only','仅文本复核'):recipient.read_only?l('Read only','只读'):l('Scoped write','范围内写入')} · {recipient.scope_root || recipient.scope_id}</small>}
+        {(!single && customizing || row.text) && !row.run && <textarea rows={2} maxLength={4000} aria-label={l('Individual instruction','分工指令')} disabled={locked} value={row.text}
           placeholder={l('Use the work instruction, or specify this assignment','沿用工作指令，或填写这一项分工')} onChange={e=>{setConfirmation(null);editRow(row.key,old=>({...old,text:e.target.value,preview:undefined}));}}/>}
         {row.run ? <button type="button" onClick={()=>onOpenRun({sessionId:row.session,runId:row.run!})}>{l('View execution','查看执行')} · {row.run.slice(0,8)}</button> : <>
           {sharing && (row.text||draft.instruction).trim() && <button type="button" className="desk-add" disabled={locked || stale || !(row.text||draft.instruction).trim()} onClick={()=>void preview(row)}>{l('Preview shared material','预览自动附带资料')}</button>}
@@ -293,32 +362,34 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       </div>;
     })}</div>
 
+    {confirmation && !stale && <div className="dispatch-confirmation">
+      <small>{targetLabel} · {l('Requirement','要求')} v{draft.version}</small>
+      {draft.rows.filter(row=>confirmation.includes(row.key)).map(row=>{
+        const recipient=sessions.find(item=>item.id===row.session);
+        return <div key={row.key}><strong>{recipient ? participantName(recipient) : row.session} → {boundTarget(recipient)}</strong>
+          {recipient && <small>{recipient.provider==='DEEPSEEK_HARNESS'?l('Text review only','仅文本复核'):recipient.read_only?l('Read only','只读'):l('Scoped write','范围内写入')} · {recipient.scope_root || recipient.scope_id}</small>}
+          {recipient?.dispatch_readiness?.state==='CAN_START' && recipient.dispatch_readiness.source_kind && <small>{wakeLabel(recipient.dispatch_readiness.source_kind,zh)}</small>}
+          <p>{(row.text || draft.instruction).trim()}</p></div>;
+      })}
+      <button type="button" className="desk-send" disabled={busy||!confirmation.every(key=>ready.some(row=>row.key===key&&valid(row)))} onClick={()=>void dispatch(confirmation)}><Mark name="send"/> {l('Confirm dispatch','确认派发')}</button>
+      <button type="button" onClick={()=>setConfirmation(null)}>{l('Edit assignments','调整分工')}</button></div>}
+    {ready.length===0 && <button type="button" className="desk-send" onClick={()=>edit(old=>({...old,instruction:'',version,rows:[freshRow()]}))}>{l('New instruction','下一条指令')}</button>}
     {catalogState==='error' && <small>{l('Could not load recipients.','接收者暂未读到。')} <button type="button" onClick={()=>setRefresh(n=>n+1)}>{l('Reload recipients','重新读取接收者')}</button></small>}
-    {sessions.some(s=>s.status==='DISCONNECTED') && <button type="button" onClick={onManageSessions}>{l('Reconnect a session','重连已有会话')}</button>}
     {more && <button type="button" disabled={catalogState==='loading'} onClick={()=>setPage(n=>n+1)}>{l('More sessions','更多会话')}</button>}
+    <WorkStagePlan key={workId} client={client} workId={workId} version={version} revision={revision} visible={visible} sharing={sharing}
+      tasks={tasks} sessions={sessions} sessionLabel={participantName} activity={activity} onOpenRun={onOpenRun} onRevision={onRevision} onNewTask={onNewTask} onAddAgent={onCreate}/>
     <div className="dispatch-options">
+      {ready.length>1 && <button type="button" aria-expanded={customizing} disabled={busy||fixed} onClick={()=>setCustomizing(!customizing)}>{l('Individual instructions','分别写分工')}</button>}
       {ready.length>1 && <button type="button" disabled={busy||fixed||stale||!draft.instruction.trim()||!ready.every(valid)} onClick={()=>void plan()}>{l('Draft division with AI','请 AI 起草分工')}</button>}
       {finished.length>0 && <details className="dispatch-recent"><summary>{l('Recent execution results','最近执行结果')} · {finished.length}</summary>
-        <ul className="dispatch-activity">{finished.map(item=>{
-          const recipient=sessions.find(session=>session.id===item.session_id);
-          const task=tasks.find(task=>task.id===item.task_id);
-          return <li key={item.id}><span>{recipient ? participantName(recipient) : item.provider} · {task?.title || l('Entire work','整个工作')}
-            <small> · {formatDateTime(item.updated_at, locale)}</small></span><button type="button" onClick={()=>onOpenRun({sessionId:item.session_id,runId:item.id})}>
-            {stateName(item.state)} ↗</button></li>;
-        })}</ul></details>}
+        <ul className="dispatch-activity">{finished.map(activityButton)}</ul></details>}
       <details><summary>{l('Connections and sharing','接入与共享')}</summary>
+        {sessions.some(s=>s.status==='DISCONNECTED' && !canDispatch(s)) && <button type="button" onClick={onManageSessions}>{l('Reconnect a session','重连已有会话')}</button>}
         <button type="button" className="desk-add" onClick={onAgents}>{l('Link an observed agent','关联已发现的 Agent')}</button>
         <label><input type="checkbox" checked={sharing===true} disabled={sharing===null||busy||fixed||grantBusy} onChange={()=>void grant()}/>{l('Automatically send relevant excerpts and progress from this work to its agents','允许自动向执行者发送此工作的相关资料与进度')}</label>
         {sharingError && <button type="button" onClick={()=>setRefresh(n=>n+1)}>{l('Reload sharing setting','重新读取共享设置')}</button>}
       </details>
     </div>
-    {confirmation && !stale ? <div className="dispatch-confirmation"><p>{confirmation.map(key=>{
-      const row=draft.rows.find(r=>r.key===key)!;const s=sessions.find(item=>item.id===row.session);
-      return s && [displayRecipient(s),s.dispatch_readiness?.state==='CAN_START' && s.dispatch_readiness.source_kind && wakeLabel(s.dispatch_readiness.source_kind,zh)].filter(Boolean).join(' · ');
-    }).filter(Boolean).join(' / ')} · {l('Requirement','要求')} v{draft.version} · {draft.object?.label || l('Entire work','整个工作')}</p>
-      <button type="button" className="desk-send" disabled={busy||!confirmation.every(key=>ready.some(row=>row.key===key&&valid(row)))} onClick={()=>void dispatch(confirmation)}>{l('Confirm dispatch','确认派发')}</button>
-      <button type="button" onClick={()=>setConfirmation(null)}>{l('Edit assignments','调整分工')}</button></div>
-    : ready.length === 0 && <button type="button" className="desk-send" onClick={()=>edit(old=>({...old,instruction:'',version,rows:[freshRow()]}))}>{l('New instruction','下一条指令')}</button>}
     {notice && <p role="status">{notice}</p>}
   </section>;
 }

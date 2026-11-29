@@ -37,6 +37,10 @@ class ReviseRequirement(Command):
     body: str = Field(min_length=1, max_length=100_000)
 
 
+class CompleteTask(Command):
+    expected_revision: int = Field(strict=True, ge=1)
+
+
 class WriteTask(Command):
     expected_revision: int = Field(strict=True, ge=1)
     title: str = Field(min_length=1, max_length=200)

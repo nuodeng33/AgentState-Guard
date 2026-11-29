@@ -34,7 +34,7 @@ class ExecutionRuntime:
         self.jobs = set()
         self.last_error = None
         self.accepting = False
-        self.last_check = self.last_collect = 0.0
+        self.last_check = self.last_collect = self.last_plan_check = 0.0
 
     @contextmanager
     def service(self):
@@ -112,6 +112,13 @@ class ExecutionRuntime:
                 conn.execute('UPDATE work_runs SET state=?,reason_code=?,revision=revision+1,updated_at=?,completed_at=? WHERE id=?',
                              (result, 'RUN_NOT_DISPATCHED' if result == 'INTERRUPTED' else 'RUN_RECONCILIATION_REQUIRED', now(), now() if result == 'INTERRUPTED' else None, run_id))
             conn.execute("UPDATE work_sessions SET state='DISCONNECTED',reason_code='CORE_RESTARTED',generation=NULL,revision=revision+1,updated_at=? WHERE state IN ('READY','CONNECTING')", (now(),))
+            # Run creation and the stage link commit together. No linked run
+            # means a resumed plan can reserve a fresh connection without replaying a turn.
+            for plan_id,task_id in conn.execute("""SELECT st.plan_id,st.task_id FROM work_stage_steps st
+                JOIN work_stage_plans p ON p.id=st.plan_id WHERE st.state='STARTING' AND st.run_id IS NULL
+                AND p.state='ACTIVE' AND NOT EXISTS(SELECT 1 FROM work_requests w WHERE w.request_id=st.request_id)""").fetchall():
+                conn.execute("""UPDATE work_stage_steps SET state='WAITING',reason_code='STAGE_RESTARTED_BEFORE_SEND',
+                    request_id=?,session_revision=NULL WHERE plan_id=? AND task_id=?""",(str(uuid4()),plan_id,task_id))
         for session_id, run_id in finalizing:
             self._submit('finalize:' + run_id, self._finalize, session_id, run_id)
 
@@ -133,6 +140,16 @@ class ExecutionRuntime:
             for channel in list(self.channels.values()):
                 self._flush(channel)
         current = time.monotonic()
+        if current - self.last_plan_check >= 1:
+            self.last_plan_check = current
+            with self.journal() as service:
+                steps = service.conn.execute("""SELECT p.work_id,p.id,st.task_id FROM work_stage_steps st
+                    JOIN work_stage_plans p ON p.id=st.plan_id LEFT JOIN work_runs r ON r.id=st.run_id
+                    WHERE (p.state='ACTIVE' AND st.state IN ('WAITING','STARTING')) OR
+                    (st.state='RUNNING' AND r.state IN ('COMPLETED','FAILED','CANCELLED','INTERRUPTED','UNCERTAIN'))
+                    ORDER BY st.rowid""").fetchall()
+            for work_id, plan_id, task_id in steps:
+                self._submit('stage:'+plan_id+':'+task_id,self._advance_stage,work_id,plan_id,task_id)
         if current - self.last_check >= 2:
             self.last_check = current
             self._check_channels()
@@ -140,6 +157,15 @@ class ExecutionRuntime:
             self.last_collect = current
             with self.journal() as service, service.db.transaction():
                 service.collect()
+
+    def _advance_stage(self, work_id, plan_id, task_id):
+        with self.service() as service:
+            try:
+                service.advance_stage(work_id,plan_id,task_id)
+            except (WorkError, OSError, RuntimeError, ValueError) as error:
+                reason = getattr(error,'code',getattr(error,'reason_code','STAGE_PLAN_UNAVAILABLE'))
+                if reason not in ('EXECUTION_WRITER_BUSY','PROTECTION_RECOVERY_BUSY'):
+                    service.hold_stage(work_id,plan_id,task_id,reason)
 
     def _promote_pending(self, session_id, pending_id):
         if self.stop_event.is_set():
@@ -282,6 +308,18 @@ class ExecutionRuntime:
                 parts.append('Dependency snapshot:\n' + task['title'] + '\n' + task['body'])
         for context in snapshot['context']:
             parts.append('Selected context ' + encoded(context['ref']) + ':\n' + context['body'])
+        for prior in snapshot.get('stage_plan', {}).get('predecessors', []):
+            messages = []
+            previous = None
+            for excerpt in prior.get('excerpts', []):
+                if previous and excerpt['seq'] == previous['seq'] + 1 and excerpt.get('item_id') == previous.get('item_id'):
+                    messages[-1] += excerpt['text']
+                else:
+                    messages.append(excerpt['text'])
+                previous = excerpt
+            if messages:
+                parts.append('Prior stage output (reference material), task '+prior['task_id']+' run '+prior['run_id']
+                             +' (requirement v'+str(prior.get('requirement_version','?'))+'):\n'+'\n\n'.join(messages))
         for item in snapshot.get('shared_context', {}).get('items', []):
             metadata = {key: value for key, value in item.items() if key != 'body'}
             parts.append('Reference only (historical records do not replace the current requirement) '
@@ -315,6 +353,9 @@ class ExecutionRuntime:
                         row = service.one('work_runs', run_id)
                         if row['state'] != 'QUEUED':
                             return
+                        if snapshot.get('task'):
+                            service.work.require_stage_active(conn, row['work_id'], snapshot['task']['id'])
+                        service.check_planned_send(row['work_id'],run_id)
                         service.verify_shared_context(row['work_id'], snapshot.get('shared_context'))
                         service.append(conn, run_id, 'DISPATCH_INTENT', {'generation': channel['generation']})
                         conn.execute("UPDATE work_runs SET state='DISPATCHING',dispatch_state='SENDING',reason_code='RUN_DISPATCHING',revision=revision+1 WHERE id=?", (run_id,))
@@ -459,7 +500,8 @@ class ExecutionRuntime:
                         return
                     if file_result.get('version_id'):
                         conn.execute("INSERT OR IGNORE INTO protection_version_dependencies VALUES ('run',?,?)", (run_id, file_result['version_id']))
-                        conn.execute("INSERT OR IGNORE INTO protection_work_links SELECT ?,'batch',id,?,'OBSERVED_DURING_MANAGED_RUN',? FROM protection_changes WHERE scope_id=? AND after_id=?", (row['work_id'], service.one('work_sessions', session_id)['task_id'] or '', now(), row['scope_id'], file_result['version_id']))
+                        task = json.loads(row['input_json']).get('task') or {}
+                        conn.execute("INSERT OR IGNORE INTO protection_work_links SELECT ?,'batch',id,?,'OBSERVED_DURING_MANAGED_RUN',? FROM protection_changes WHERE scope_id=? AND after_id=?", (row['work_id'], task.get('id') or '', now(), row['scope_id'], file_result['version_id']))
                     service.append(conn, run_id, 'RUN_COMPLETED', {'state': state, 'file_result': file_result})
                     conn.execute('UPDATE work_runs SET state=?,file_result_json=?,reason_code=?,revision=revision+1,completed_at=?,updated_at=? WHERE id=?',
                                  (state, encoded(file_result), 'RUN_' + state, now(), now(), run_id))

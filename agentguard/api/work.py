@@ -12,6 +12,7 @@ from agentguard.storage.db import StateDB
 from agentguard.work.models import (
     AssignAgentTasks,
     AttachAgent,
+    CompleteTask,
     CreateWork,
     DetachAgent,
     EditWork,
@@ -112,6 +113,10 @@ def work_router(db_path: Path, agent_enricher=None, agent_reader=None) -> APIRou
     @router.get("/{work_id}/tasks/{task_id}")
     def task(work_id: UUID, task_id: UUID):
         return invoke("task", str(work_id), str(task_id))
+
+    @router.post("/{work_id}/tasks/{task_id}/complete")
+    def complete_task(work_id: UUID, task_id: UUID, command: CompleteTask):
+        return invoke("complete_task", str(work_id), str(task_id), command)
 
     @router.put("/{work_id}/tasks/{task_id}")
     def edit_task(work_id: UUID, task_id: UUID, command: WriteTask):

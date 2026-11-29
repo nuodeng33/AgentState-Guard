@@ -1,5 +1,22 @@
 # 前端视觉重构（feat/frontend-redesign）
 
+## 2026-11-29 · 谁在做什么，哪件事等我处理
+
+工作台优先回答这两个问题。资料和操作仍在同一项 Work 中。以下记录产品和社区实例，以及它们对这次改版的具体影响。
+
+![工作台实机界面：已完成的交付脚本分成声音复核与字幕校对，声音阶段正在等人回答](verification/WORK_STAGE_CARDS_20261129.png)
+
+| 参考 | 实际做法 | ASG 的设计选择 |
+| --- | --- | --- |
+| Obsidian | 局部图以当前笔记为中心。悬停高亮关联，点节点打开正文，完整图支持平移和缩放。[Graph view](https://obsidian.md/help/plugins/graph) | 首屏从当前任务读到执行者和结果。打开完整关系图可继续探索前置任务、要求和产出。 |
+| Linear | 项目依赖有明确方向。同一关系也出现在项目属性中，可读出哪项工作正在阻塞另一项。[Project dependencies](https://linear.app/docs/project-dependencies) | 单独表达任务依赖、分配、执行和保存成果。只在能追溯到同一任务运行和成果版本时画出产出关系。 |
+| VS Code Agents | 会话列表展示工作状态。打开需要介入的会话可回答问题或查看审批，之后核对该会话的改动。[Agents window](https://code.visualstudio.com/docs/agents/run/agents-window) | 首屏优先展示等人回答或审批的工作。点击动作直接进入相应的运行，保留精确的会话和运行编号。 |
+| Node-RED | 入门流程让使用者亲自连接两个节点、触发一次输入，并在 Debug 侧栏看到具体结果。[Creating your first flow](https://nodered.org/docs/tutorials/first-flow) | 指引放在真实动作旁。第一次派工可以沿着选人、写指令、确认、看回执走完。 |
+
+社区讨论给了两个取舍。Obsidian 有用户靠局部图导航，也有人遇到节点过多、边的意义不清的问题。图上应能读出当前工作的关系。[Obsidian 社区讨论](https://forum.obsidian.md/t/how-do-you-use-the-graph-view/2785)
+
+n8n 的一位作者分享了交付流程时按实际阶段分组、把说明放在画布上的经验。ASG 只在用户正在选择或处理的步骤给提示，按钮直接写出“回答问题”“查看输出”等动作。[n8n 社区工作流实例](https://community.n8n.io/t/how-to-make-your-canvas-beautiful-informational-and-professional/301934)
+
 ## 中英文体验优化（2026-10-22）
 
 后续工作分支：`feat/frontend-bilingual`，起点 `61b1bf1`。工作总览、Guard 顶栏和单个 Work 顶栏均可即时选择简体中文、English 或跟随系统；复用原有语言偏好，不新建后端设置。

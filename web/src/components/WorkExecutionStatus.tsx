@@ -5,13 +5,14 @@ import { useI18n } from '../i18n/I18nProvider';
 import { formatDateTime } from '../i18n/format';
 
 export type ExecutionTarget = { sessionId: string; runId: string };
-export type WorkRunActivity = { id: string; session_id: string; task_id?: string | null; state: RunStatus; provider: string; requirement_version: number; updated_at: string };
+export type WorkRunActivity = { id: string; session_id: string; task_id?: string | null; state: RunStatus; provider: string;
+  nickname?: string; source_id?: string; requirement_version: number; updated_at: string };
 type Summary = { work_id: string; requirement_version: number; work_revision: number;
   counts: Record<string, number>; items: WorkRunActivity[]; recent?: WorkRunActivity[]; has_more: boolean; observed_at: string };
 
 export default function WorkExecutionStatus({ client, workId, visible, onOpen, onRequirement, onActivity }: {
   client: ApiClient; workId: string; visible: boolean;
-  onOpen: (target?: ExecutionTarget) => void; onRequirement: (version: number) => void;
+  onOpen: (target?: ExecutionTarget) => void; onRequirement: (version: number, workRevision: number) => void;
   onActivity?: (work: string, items: WorkRunActivity[]) => void;
 }) {
   const { locale } = useI18n(); const zh = locale === 'zh-CN';
@@ -31,7 +32,7 @@ export default function WorkExecutionStatus({ client, workId, visible, onOpen, o
         if (value.work_id !== workId || !Array.isArray(value.items) || !value.counts ||
           !Number.isSafeInteger(value.requirement_version) || value.requirement_version < 1) throw new Error('Invalid execution summary');
         if (live) {
-          setSummary(value); setFailed(false); callback.current(value.requirement_version);
+          setSummary(value); setFailed(false); callback.current(value.requirement_version, value.work_revision);
           const ids=new Set(value.items.map(item=>item.id));
           const recent=Array.isArray(value.recent) ? value.recent.filter(item=>!ids.has(item.id)) : [];
           activity.current?.(workId,[...value.items,...recent]);

@@ -61,9 +61,10 @@ def reject_sensitive(value):
 
 
 from .pending import PendingInstructionMixin
+from .stage_plans import StagePlanMixin
 
 
-class ExecutionService(PendingInstructionMixin):
+class ExecutionService(PendingInstructionMixin, StagePlanMixin):
     def __init__(self, database, domains, catalog=None, protection=None):
         self.db, self.conn, self.domains = database, database._conn, domains
         self.work, self.catalog, self.protection = WorkService(database), catalog, protection
@@ -377,8 +378,9 @@ class ExecutionService(PendingInstructionMixin):
         if current_grant != grant:
             raise WorkError('WORK_CONTEXT_GRANT_CHANGED')
         # Only bounded, work-scoped execution facts are shared, never other sessions' chat.
-        cursor = self.conn.execute('''SELECT r.id AS run_id,s.id AS session_id,s.task_id,r.state,
+        cursor = self.conn.execute('''SELECT r.id AS run_id,s.id AS session_id,COALESCE(st.task_id,s.task_id) AS task_id,r.state,
             r.requirement_version,r.updated_at FROM work_runs r JOIN work_sessions s ON s.id=r.session_id
+            LEFT JOIN work_stage_steps st ON st.run_id=r.id
             WHERE r.work_id=? AND s.work_id=? ORDER BY r.updated_at DESC,r.id LIMIT 12''', (work_id, work_id))
         names = [c[0] for c in cursor.description]
         return {**result, 'grant_revision': grant['grant_revision'], 'progress': [dict(zip(names, row)) for row in cursor]}
@@ -421,7 +423,7 @@ class ExecutionService(PendingInstructionMixin):
             contexts.append({'ref': ref.model_dump(mode='json'), 'body': content})
         return contexts, versions
 
-    def start_run(self, work_id, session_id, command, *, _pending_id=None, _ready_revision=None):
+    def start_run(self, work_id, session_id, command, *, _pending_id=None, _ready_revision=None, _plan_step=None):
         previous = self.work.receipt('run-start', [work_id, session_id], command)
         if previous is not None:
             return previous
@@ -472,19 +474,32 @@ class ExecutionService(PendingInstructionMixin):
                         raise WorkError('PROTECTION_RECOVERY_BUSY')
                 requirement = conn.execute('SELECT body FROM work_requirements WHERE work_id=? AND version=?', (work_id, command.requirement_version)).fetchone()[0]
                 task = None
-                if row['task_id']:
-                    cursor = conn.execute('SELECT id,title,body,assignee,dependencies_json,updated_at FROM work_tasks WHERE work_id=? AND id=?', (work_id, row['task_id']))
+                task_id = row['task_id']
+                if _plan_step:
+                    plan, step, _ = self._stage_guard(work_id, *_plan_step)
+                    if (step['state'] != 'STARTING' or step['session_id'] != session_id or step['request_id'] != str(command.request_id)
+                            or not self._stage_dependencies_met(work_id,plan,step)):
+                        raise WorkError('STAGE_PLAN_INPUT_CHANGED')
+                    task_id = step['task_id']
+                elif task_id and conn.execute("""SELECT 1 FROM work_stage_steps st JOIN work_stage_plans p ON p.id=st.plan_id
+                    WHERE p.work_id=? AND p.state IN ('ACTIVE','HELD') AND st.task_id=? AND st.state<>'COMPLETED'""", (work_id,task_id)).fetchone():
+                    raise WorkError('STAGE_PLAN_CONTROLS_TASK')
+                if task_id:
+                    cursor = conn.execute('SELECT id,title,body,assignee,dependencies_json,updated_at FROM work_tasks WHERE work_id=? AND id=?', (work_id, task_id))
                     saved_task = cursor.fetchone()
                     if not saved_task:
                         raise WorkError('WORK_TASK_NOT_FOUND', 404)
                     task = dict(zip((col[0] for col in cursor.description), saved_task))
                     task['depends_on'] = json.loads(task.pop('dependencies_json'))
+                    self.work.require_stage_active(conn, work_id, task['id'], task['depends_on'])
                     task['dependencies'] = [dict(zip(('id', 'title', 'body', 'updated_at'), r)) for r in conn.execute(
                         'SELECT id,title,body,updated_at FROM work_tasks WHERE work_id=? AND id IN (SELECT value FROM json_each(?))',
                         (work_id, encoded(task['depends_on'])))]
                 snapshot = {'input': command.input, 'requirement': requirement, 'task': task, 'execution_location': location,
                             'context': contexts, 'identity': json.loads(row['identity_json']),
                             'authorization': json.loads(row['authorization_json'])}
+                if _plan_step:
+                    snapshot['stage_plan'] = self.stage_handoff(conn,work_id,*_plan_step,share=shared['status'] != 'OFF')
                 self.verify_shared_context(work_id, shared)
                 if shared['status'] != 'OFF':
                     snapshot['shared_context'] = shared
@@ -518,6 +533,9 @@ class ExecutionService(PendingInstructionMixin):
                         raise WorkError('PENDING_INSTRUCTION_NOT_ACTIVE')
                     conn.execute("DELETE FROM protection_version_dependencies WHERE owner_kind='pending' AND owner_id=?", (_pending_id,))
                 conn.execute('UPDATE work_sessions SET revision=revision+1,updated_at=? WHERE id=?', (timestamp, session_id))
+                if _plan_step:
+                    conn.execute('UPDATE work_stage_steps SET run_id=? WHERE plan_id=? AND task_id=?',(run_id,*_plan_step))
+                    self._stage_change(conn,work_id,*_plan_step,'RUNNING','STAGE_RUN_QUEUED',timestamp)
                 return {'run_id': run_id, 'session_id': session_id, 'revision': row['revision'] + 1, 'state': 'QUEUED', 'dispatch_state': 'NOT_SENT'}
             return self.work._command('run-start', [work_id, session_id], command, apply)
 
@@ -556,13 +574,14 @@ class ExecutionService(PendingInstructionMixin):
         with self.db.transaction(immediate=False) as conn:
             work = self.work._work(conn, work_id)
             ranked = '''WITH ranked AS (
-                SELECT r.id,r.session_id,r.state,r.requirement_version,r.updated_at,s.provider,s.task_id,
+                SELECT r.id,r.session_id,r.state,r.requirement_version,r.updated_at,s.provider,
+                       COALESCE(st.task_id,s.task_id) AS task_id,s.nickname,s.source_id,
                        ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY r.created_at DESC,r.rowid DESC) AS position
-                FROM work_runs r JOIN work_sessions s ON s.id=r.session_id WHERE r.work_id=?
+                  FROM work_runs r JOIN work_sessions s ON s.id=r.session_id LEFT JOIN work_stage_steps st ON st.run_id=r.id WHERE r.work_id=?
             ) '''
             attention = (' FROM ranked WHERE state IN (' + ','.join('?' * len(ACTIVE)) +
                          ") OR (state IN ('FAILED','INTERRUPTED') AND position=1)")
-            fields = 'SELECT id,session_id,state,requirement_version,updated_at,provider,task_id'
+            fields = 'SELECT id,session_id,state,requirement_version,updated_at,provider,task_id,nickname,source_id'
             params = (work_id, *ACTIVE)
             counts = dict(conn.execute(ranked + 'SELECT state,COUNT(*)' + attention + ' GROUP BY state', params))
             cursor = conn.execute(ranked + fields + attention + ''' ORDER BY
@@ -664,7 +683,8 @@ class ExecutionService(PendingInstructionMixin):
             WHERE completed_at<? AND history_status <> 'SUMMARY_ONLY'
             AND state IN ('COMPLETED','FAILED','CANCELLED','INTERRUPTED')
             AND id NOT IN (SELECT run_id FROM work_submissions WHERE run_id IS NOT NULL
-                UNION SELECT source_run_id FROM work_artifact_versions WHERE source_run_id IS NOT NULL)''',
+                UNION SELECT source_run_id FROM work_artifact_versions WHERE source_run_id IS NOT NULL
+                UNION SELECT run_id FROM work_stage_completions WHERE run_id IS NOT NULL)''',
             (cutoff,)).fetchall()
         for run_id, in candidates:
             conn.execute("DELETE FROM work_run_events WHERE run_id=? AND type IN ('INPUT','TEXT','TOOL','HISTORY')", (run_id,))

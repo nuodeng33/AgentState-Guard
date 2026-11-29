@@ -1,5 +1,8 @@
-export type WorkContentEntry = { id: string; title: string };
-export type WorkArtifactEntry = WorkContentEntry & { version: number; requirement_version: number; created_at?: string };
+export type WorkContentEntry = { id: string; title: string; assignee?: string | null; depends_on?: string[] };
+export type WorkArtifactEntry = WorkContentEntry & {
+  version: number; requirement_version: number; created_at?: string;
+  source_run_id?: string; source_task_id?: string;
+};
 
 export type WorkArtifactRef = { artifact_id: string; version: number };
 export type WorkReview = {

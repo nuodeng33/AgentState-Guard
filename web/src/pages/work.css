@@ -81,6 +81,14 @@
 .work-space-links path.agent-link { stroke: var(--agent-line); stroke-dasharray: 4 5; }
 .work-space-links path.lit { stroke-width: 1.8; opacity: 1; }
 .work-space-links path.dim { opacity: .12; }
+.work-stage-parents { font-size: 13px; }
+.work-stage-parents summary { cursor: pointer; }
+.work-form .work-stage-parents label { display: flex; align-items: center; gap: 8px; }
+.work-form .work-stage-parents input { width: auto; }
+.work-space-links path[data-relation="dependency"] { stroke-dasharray: 6 4; }
+.work-space-links path[data-relation="output"] { stroke: var(--desk-accent); }
+.work-relation-caption { transform: translate(100000px, 100000px); text-anchor: middle; font-size: 12px;
+  fill: var(--desk-ink); stroke: var(--desk-canvas); stroke-width: 5px; paint-order: stroke; }
 
 .work-page button.work-space-node { position: absolute; transform: translate(-50%, -50%); touch-action: none; transition: opacity var(--dur-base) var(--ease-out), border-color var(--dur-base), background var(--dur-base); }
 .work-page button.work-space-node.dim { opacity: .3; }

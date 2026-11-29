@@ -52,8 +52,9 @@ assert.equal(new URL(fixture.driver_url).hostname, '127.0.0.1');
    await page.screenshot({ path: path.join(directory, 'queue-held-after-restart.png') });
   } else {
    const execute = panel.getByRole('button', { name: 'Start execution', exact: true });
+   const start = () => post('/sessions/' + fixture.session_id + '/dispatch', () => execute.click());
    await input.fill('Predecessor from actual UI');
-   const predecessor = await post('/runs', () => execute.click());
+   const predecessor = await start();
    await wait(() => api('/runs/' + predecessor.run_id), row => row.state === 'RUNNING');
    const text = 'Exact queued UI instruction\nKeep this second line';
    await input.fill(text);
@@ -80,7 +81,7 @@ assert.equal(new URL(fixture.driver_url).hostname, '127.0.0.1');
    // Verify Stop through one existing UI run/cancel call, including its queued next instruction.
    await drive('wait');
    await input.fill('Predecessor to stop');
-   const stopRun = await post('/runs', () => execute.click());
+   const stopRun = await start();
    await wait(() => api('/runs/' + stopRun.run_id), row => row.state === 'RUNNING');
    await input.fill('Never dispatch this queued instruction');
    await wait(() => enqueue.isEnabled(), Boolean);
@@ -94,7 +95,7 @@ assert.equal(new URL(fixture.driver_url).hostname, '127.0.0.1');
    report.checks.stop_cancels_current_and_pending_no_next_send = true;
    // Leave one durable instruction pending; normal Core close/reopen must hold it.
    await input.fill('Predecessor before Core restart');
-   const restartRun = await post('/runs', () => execute.click());
+   const restartRun = await start();
    await wait(() => api('/runs/' + restartRun.run_id), row => row.state === 'RUNNING');
    await input.fill('Keep until manual review');
    await wait(() => enqueue.isEnabled(), Boolean);
