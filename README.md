@@ -4,6 +4,10 @@ Local-first environment state guard for AI development environments.
 
 ## 2026-12-26 · 自主协作开发预览
 
+[下载 Windows x64 安装包](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548/artifacts/17900175072) · [构建和安装检查](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548) · [实机验收记录](docs/verification/WORK_TEAMS_20261226.json)
+
+本次安装包对应 `05e740a`。登录 GitHub 下载 ZIP，解压后运行 MSI。Windows 实测从 4 个候选中选 3 个，DSH 先分工，两个 Codex 分别校订公告和核算里程。两份内容齐备后，DSH 汇总并复核。全程保存 5 个断点，未选中的成员没有启动。
+
 打开工作主卡，在「派工 → 自主协作」里写下目标，勾选这次能用的成员，核对权限后启动。可以让多个 Codex 会话配合，也可以让 Windows DeepSeek Harness 带队做文本分工和复核。默认 3 轮，最多 8 轮。普通任务仍可直接派给一个人。
 
 带队人拆分任务，独立的分支可并行。每张卡保留执行者、运行和交接记录。复核未通过时，团队在授权轮次内自动返工，完成后保存最终成果。待审批、回执不明或达到上限时，工作台会提示需要处理的那一步。

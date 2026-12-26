@@ -2,6 +2,7 @@
 
 ## 2026-12-26 — Autonomous Work teams
 
+- [Windows x64 build 05e740a](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548/artifacts/17900175072) · [Installed package and live team checks](verification/WORK_TEAMS_20261226.json) · [Measured execution timeline](verification/work-team-timing.png)
 - Select 2–8 Work sessions and an optional lead before launch. Deferred members start on assignment. Independent Codex sessions can work alongside Windows DeepSeek Harness in its text-only profile.
 - One goal produces a visible plan, execution cards and a review. Core checks the roster and dependencies, joins parallel branches, preserves previous rounds and saves a versioned result on a pass. A review can request changes within a 1–8 round budget.
 - Completed steps retain their input, run and file version. An interrupted send with an unknown outcome is held for reconciliation. A confirmed failure with no recorded file change can return to the lead for reassignment.
