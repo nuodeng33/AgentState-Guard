@@ -4,6 +4,7 @@
 
 - The Work inbox groups decisions, active runs and results awaiting acceptance. Each row opens the corresponding run, team, or submitted version.
 - Windows can keep its owned Core running in the tray and retry a failed Core three times. A second launch opens the same window. Quitting explicitly stops the owned processes. A listener from another process is never adopted.
+- The packaged Core also starts independently with no console or inherited log handles. Supplied log streams and CLI exit codes are preserved.
 - Team authorization now includes a total run budget, a concurrency limit and an editable list of expected files. Core checks each recorded version against the assigned workspace, the baseline and any required text. A missing or stale file prevents publication.
 - Inspect a verified text file or switch between desktop and phone layouts for a static HTML snapshot. Scripts and external resources are disabled. See [screenshots and limits](WORK_TEAMS.md).
 - Outstanding issues follow the team into later rounds. A specific recheck can close a reported issue. A run with unknown outcome now supports inspection and explicit handoff without a second send.
