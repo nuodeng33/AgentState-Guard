@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-26 — Background execution and delivery checks
+
+- The Work inbox groups decisions, active runs and results awaiting acceptance. Each row opens the corresponding run, team, or submitted version.
+- Windows can keep its owned Core running in the tray and retry a failed Core three times. A second launch opens the same window. Quitting explicitly stops the owned processes. A listener from another process is never adopted.
+- Team authorization now includes a total run budget, a concurrency limit and an editable list of expected files. Core checks each recorded version against the assigned workspace, the baseline and any required text. A missing or stale file prevents publication.
+- Inspect a verified text file or switch between desktop and phone layouts for a static HTML snapshot. Scripts and external resources are disabled. See [screenshots and limits](WORK_TEAMS.md).
+- Outstanding issues follow the team into later rounds. A specific recheck can close a reported issue. A run with unknown outcome now supports inspection and explicit handoff without a second send.
+- SQLite migration 25 preserves v24 authorizations. Existing teams keep their round cap and acquire no new file requirements.
+
 ## 2026-12-26 — Autonomous Work teams
 
 - [Windows x64 build 05e740a](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548/artifacts/17900175072) · [Installed package and live team checks](verification/WORK_TEAMS_20261226.json) · [Measured execution timeline](verification/work-team-timing.png)

@@ -10,7 +10,7 @@ function currentLocation(): FrontendLocation | null {
   return typeof window === 'undefined' ? null : window.location;
 }
 
-function isPackagedTauri(location: FrontendLocation | null): boolean {
+export function isPackagedTauri(location: FrontendLocation | null): boolean {
   return location?.protocol === 'tauri:' || location?.hostname === 'tauri.localhost';
 }
 

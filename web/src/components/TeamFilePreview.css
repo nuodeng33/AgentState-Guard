@@ -1,0 +1,43 @@
+.work-page .desk-command .team-preview-file {
+  color: var(--desk-accent); border: 0; padding-inline: 0; background: transparent;
+}
+.team-snapshot {
+  margin: auto; width: min(1120px, 94vw); height: min(830px, 90dvh); max-width: none; max-height: none;
+  padding: 0; border: 1px solid var(--desk-rule); background: var(--desk-base); color: var(--desk-ink);
+  border-radius: 13px; box-shadow: 0 16px 90px #08112638;
+}
+.team-snapshot::backdrop { background: #0e203b5c; }
+.team-snapshot-layout { display: flex; flex-direction: column; height: 100%; text-align: start; }
+.team-snapshot-title, .team-snapshot-controls, .team-snapshot-details {
+  display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 12px 18px;
+}
+.team-snapshot-title h2 { margin: 3px 0 0; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+.team-snapshot-title small, .team-snapshot-controls span, .team-snapshot-details { color: var(--desk-muted); font-size: 12px; }
+.team-snapshot-controls { justify-content: flex-start; flex-wrap: wrap; padding-top: 0; gap: 6px; }
+.team-snapshot-controls span { margin-inline-start: auto; }
+.work-page .team-snapshot button {
+  background: var(--desk-base); color: var(--desk-ink); border: 1px solid var(--desk-rule);
+  padding: 6px 12px; min-height: 32px; font-size: 13px; border-radius: 6px; white-space: nowrap;
+}
+.work-page .team-snapshot button[aria-pressed=true], .work-page .team-snapshot button:hover {
+  background: var(--desk-tint); color: var(--desk-accent); border-color: var(--desk-accent);
+}
+.team-snapshot-body {
+  flex: 1; min-height: 0; border-block: 1px solid var(--desk-rule); overflow: auto; background: var(--desk-group);
+}
+.team-snapshot-body > p, .team-snapshot-body > div { padding: 24px; }
+.team-snapshot-body pre {
+  white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: clamp(16px, 4vw, 40px);
+  font: 14px/1.75 ui-monospace, Consolas, monospace; color: var(--desk-ink);
+}
+.team-snapshot-body iframe {
+  display: block; width: 100%; height: 100%; margin: auto; border: 0; background: white; color-scheme: light;
+}
+.team-snapshot-body iframe.team-snapshot-phone { width: 390px; box-shadow: 0 0 16px #12233412; }
+.team-snapshot-details { flex-wrap: wrap; padding-block: 9px; gap: 5px; }
+.team-snapshot-details code { font-size: 11px; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .team-snapshot { width: 100vw; height: 100dvh; border-radius: 0; }
+  .team-snapshot-controls span { width: 100%; }
+  .team-snapshot-body iframe:not(.team-snapshot-phone) { min-width: 960px; }
+}

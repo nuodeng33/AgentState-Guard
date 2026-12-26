@@ -60,12 +60,12 @@ function Mark({name}:{name:keyof typeof marks}) {
 }
 
 export default function WorkDispatch({ client, workId, version, revision, drafts, tasks, artifacts, visible,
-  requirement = '', onOpenArtifact, teamOpener, onTeamChange,
+  requirement = '', onOpenArtifact, teamOpener, onTeamChange, revealPlan,
   onCreate, onAgents, onManageSessions, onOpenRun, onRevision, onNewTask, onParticipants, opener, activity }: {
   client: ApiClient; workId: string; version: number; revision: number; drafts: DispatchDrafts;
   tasks: StageTask[]; artifacts: { id: string; title: string; version: number }[];
   visible: boolean; onCreate: (taskId?: string, fromSession?: WorkSession, forTeam?: boolean) => void; onAgents: () => void;
-  requirement?: string; onOpenArtifact?: (id:string,version:number)=>void; teamOpener?:number;
+  requirement?: string; onOpenArtifact?: (id:string,version:number)=>void; teamOpener?:number; revealPlan?:boolean;
   onTeamChange?: (workId:string,team:WorkTeam|null)=>void;
   onOpenRun: (target: ExecutionTarget) => void; onRevision: (revision: number) => void;
   onManageSessions: () => void; activity: WorkRunActivity[];
@@ -97,7 +97,17 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
     setReservation(teamInProgress(team) ? {workId:id,ids:team.session_ids} : null);
     onTeamChange?.(id,team);
   }
-  useEffect(() => { if (teamOpener) setTeamOpen(true); },[teamOpener]);
+  const teamArea = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!teamOpener) return;
+    setTeamOpen(true);
+    const frame=requestAnimationFrame(()=>{
+      const toggle = teamArea.current?.querySelector<HTMLButtonElement>('.team-toggle');
+      toggle?.focus({preventScroll:true});
+      toggle?.scrollIntoView?.({block:'nearest'});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[teamOpener]);
   const input = useRef<HTMLTextAreaElement>(null);
   const alive = useRef(true); const [sharingError, setSharingError] = useState(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -300,7 +310,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       <small>{stateName(item.state)} · {formatDateTime(item.updated_at,locale)}</small></span>
       <button type="button" onClick={()=>onOpenRun({sessionId:item.session_id,runId:item.id})}>{action} <span aria-hidden="true">↗</span></button></li>;
   }
-  return <section className="desk-command" aria-label={l('Work coordination','工作协作')}>
+  return <section className="desk-command" ref={teamArea} aria-label={l('Work coordination','工作协作')}>
     <header><h2>{l('Dispatch work','派工')}</h2>
       {teamOpen && reserved.length>0 ? <small>{zh?'已授权 '+reserved.length+' 人':reserved.length+' authorized agents'}</small> :
       <button type="button" className="desk-add" disabled={busy} onClick={()=>teamOpen ?
@@ -402,7 +412,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
     {catalogState==='error' && <small>{l('Could not load recipients.','接收者暂未读到。')} <button type="button" onClick={()=>setRefresh(n=>n+1)}>{l('Reload recipients','重新读取接收者')}</button></small>}
     {more && <button type="button" disabled={catalogState==='loading'} onClick={()=>setPage(n=>n+1)}>{l('More sessions','更多会话')}</button>}
     <div hidden={teamOpen || reserved.length>0}>
-    <WorkStagePlan key={workId} client={client} workId={workId} version={version} revision={revision} visible={visible && !teamOpen && !reserved.length} sharing={sharing}
+    <WorkStagePlan key={workId} client={client} workId={workId} version={version} revision={revision} visible={visible && !teamOpen && !reserved.length} sharing={sharing} reveal={revealPlan}
       tasks={tasks} sessions={sessions} sessionLabel={participantName} activity={activity} onOpenRun={onOpenRun} onRevision={onRevision} onNewTask={onNewTask} onAddAgent={onCreate}/>
     </div>
     <div className="dispatch-options">

@@ -33,3 +33,30 @@ DROP TABLE work_team_nodes;
 DROP TABLE work_team_members;
 DROP TABLE work_teams;
 """
+
+# v24 authorizations keep their existing meaning. No files or new budget
+# restrictions are inferred from historical natural-language requirements.
+TEAM_CHECKS_SQL = """
+CREATE TABLE work_team_controls (
+    plan_id TEXT PRIMARY KEY REFERENCES work_teams(plan_id),
+    max_runs INTEGER NOT NULL CHECK(max_runs BETWEEN 3 AND 96),
+    max_parallel INTEGER NOT NULL CHECK(max_parallel BETWEEN 1 AND 8),
+    rules_json TEXT NOT NULL,
+    checks_json TEXT NOT NULL
+);
+INSERT INTO work_team_controls(plan_id,max_runs,max_parallel,rules_json,checks_json)
+    SELECT plan_id,96,8,'[]','[]' FROM work_teams;
+CREATE TABLE work_team_handoffs (
+    task_id TEXT PRIMARY KEY REFERENCES work_team_nodes(task_id),
+    handoff_json TEXT NOT NULL
+);
+CREATE INDEX work_stage_plan_session ON work_stage_steps(plan_id,session_id,state);
+CREATE INDEX work_teams_artifact ON work_teams(artifact_id,artifact_version);
+"""
+
+TEAM_CHECKS_DOWN_SQL = """
+DROP INDEX work_teams_artifact;
+DROP INDEX work_stage_plan_session;
+DROP TABLE work_team_handoffs;
+DROP TABLE work_team_controls;
+"""

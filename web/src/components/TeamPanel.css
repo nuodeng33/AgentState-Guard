@@ -82,6 +82,9 @@
 .team-members > label > small { color: var(--team-wait); }
 .team-members > small { margin: 6px 0 0; }
 .team-members button { margin: 8px 5px 0 0; }
+.team-reuse { margin-block:0 10px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+.team-reuse small { flex:1 1 140px; }
+.team-reuse button { margin:0; }
 .team-review > header, .team-progress > header, .team-actions {
   display: flex;
   gap: 6px 10px;
@@ -116,6 +119,8 @@
 }
 .team-hierarchy span { margin-inline-start: 8px; color: var(--desk-accent); font-size: 12px; }
 .team-hierarchy small { display: block; }
+.team-hierarchy .team-scope { margin-block:3px; font-size:12px; }
+.team-scope bdi { display:block; color:var(--desk-ink); white-space:pre-wrap; overflow-wrap:anywhere; }
 .team-actions { justify-content: flex-start; align-items: center; }
 .team-actions p { width: 100%; }
 .work-page .desk-command .team-content .desk-send { min-height: 36px; }

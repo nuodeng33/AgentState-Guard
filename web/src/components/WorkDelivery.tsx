@@ -21,6 +21,7 @@ type Draft = { title: string; revisesArtifact?: string; mode: 'original' | 'edit
 type DecisionDraft = { reviewer: string; reviewBody: string; reviewDecision: Review['decision'];
   acceptanceOwner: string; basis: string; acceptanceDecision: Acceptance['decision'] };
 type Props = { client: ApiClient; workId: string; revision: number; requirementVersion: number; owner: string;
+  initialSubmission?: string | null;
   artifacts: Artifact[]; output: WorkRunOutput | null; visible: boolean; memory: WorkSessionMemory;
   onClose: () => void; onRevision: (revision: number) => void; onChanged: () => Promise<void>;
   onOpenRequirement: (version: number) => void; onShowArtifact: (id: string, version: number) => void;
@@ -34,13 +35,13 @@ function readDraft<T>(memory: WorkSessionMemory, key: string, fallback: T): T {
 }
 
 export default function WorkDelivery({ client, workId, revision, requirementVersion, owner, artifacts, output,
-  visible, memory, onClose, onRevision, onChanged, onOpenRequirement, onShowArtifact, onShowReview }: Props) {
+  visible, memory, onClose, onRevision, onChanged, onOpenRequirement, onShowArtifact, onShowReview, initialSubmission }: Props) {
   const { locale } = useI18n(); const label = (en: string, cn: string) => locale === 'zh-CN' ? cn : en;
   const draftKey = `${workId}:delivery:${output?.run.id ?? 'work'}`;
   const initialDraft = (): Draft => ({ title: '', mode: 'original', body: '', eventSeqs: [],
     artifactRefs: [], fileRefs: [], responsibility: '', includeRun: false });
   const [draft, setDraft] = useState<Draft>(() => readDraft(memory, draftKey, initialDraft()));
-  const [tab, setTab] = useState<'prepare' | 'records'>('prepare');
+  const [tab, setTab] = useState<'prepare' | 'records'>(initialSubmission ? 'records' : 'prepare');
   const [submissions, setSubmissions] = useState<Submission[]>([]); const [hasMore, setHasMore] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [openingReview, setOpeningReview] = useState(false);
@@ -70,6 +71,13 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
   const context = useRef(''); context.current = `${draftKey}:${selectedId ?? ''}`;
   const textEvents = outputEvents.filter(event => event.kind === 'TEXT' && typeof event.payload.text === 'string');
   const selected = submissions.find(item => item.id === selectedId);
+  const selectedRecord = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (visible && tab==='records' && initialSubmission && selected?.id===initialSubmission) {
+      selectedRecord.current?.focus({preventScroll:true});
+      selectedRecord.current?.scrollIntoView?.({block:'start'});
+    }
+  },[initialSubmission,selected?.id,visible,tab]);
   const versionTargets = useMemo(() => {
     const latest = new Map<string, Artifact>();
     for (const artifact of artifacts) {
@@ -128,15 +136,32 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
   async function loadSubmissions(append = false, selectId?: string) {
     const seq = ++recordsSeq.current; setLoading(true);
     try {
-      const page = await client.get<ExecutionPage<Submission>>(`${executionBase(workId)}/submissions?limit=50&offset=${append ? submissions.length : 0}`);
-      if (!live.current || seq !== recordsSeq.current) return;
-      setSubmissions(old => append ? [...old, ...page.items.filter(item => !old.some(previous => previous.id === item.id))] : page.items);
-      setHasMore(page.has_more);
-      if (selectId) setSelectedId(selectId);
+      const items: Submission[] = [];
+      let more = false;
+      do {
+        const page = await client.get<ExecutionPage<Submission>>(`${executionBase(workId)}/submissions?limit=50&offset=${append ? submissions.length : items.length}`);
+        if (!live.current || seq !== recordsSeq.current) return;
+        items.push(...page.items);
+        more = Boolean(page.has_more && page.items.length);
+      } while (!append && selectId && more && items.length < 500 && !items.some(v => v.id===selectId));
+      setSubmissions(old => append ? [...old, ...items.filter(item => !old.some(previous => previous.id === item.id))] : items);
+      setHasMore(more);
+      if (selectId) {
+        setSelectedId(selectId);
+        if (!items.some(v => v.id===selectId)) setError(more ?
+          label('The selected submission is not on this page. Load more records.', '当前列表还没找到这份交付，请加载更多记录。') :
+          label('The selected submission is unavailable. Check the current work.', '这份交付已不可用，请核对当前工作。'));
+      }
     } catch (err) { if (live.current && seq === recordsSeq.current) setError(safeError(err)); }
     finally { if (live.current && seq === recordsSeq.current) setLoading(false); }
   }
-  useEffect(() => { if (visible) void loadSubmissions(); return () => { recordsSeq.current++; }; }, [client, workId, visible, requirementVersion]);
+  useEffect(() => {
+    if (visible) {
+      if (initialSubmission) setTab('records');
+      void loadSubmissions(false, initialSubmission || undefined);
+    }
+    return () => { recordsSeq.current++; };
+  }, [client, workId, visible, requirementVersion, initialSubmission]);
 
   useEffect(() => {
     if (!visible) return;
@@ -328,7 +353,7 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
         {!loading && !submissions.length && <p>{label('No submissions', '暂无交付')}</p>}
         <div className="work-delivery-list">{submissions.map(item => <button type="button" key={item.id} aria-pressed={selectedId === item.id} onClick={() => setSelectedId(item.id)}><strong>{item.responsibility} · {label('Requirement', '要求')} v{item.requirement_version}</strong><small>{item.current_requirement && item.requirement_version === requirementVersion ? label('Current requirement', '当前要求') : label('Historical requirement', '历史要求')} · {item.created_at || item.id}</small></button>)}</div>
         {hasMore && <button type="button" disabled={loading} onClick={() => void loadSubmissions(true)}>{label('Load more submissions', '加载更多交付')}</button>}
-        {selected && <section className="work-delivery-record" aria-label={label('Submission detail', '交付详情')}>
+        {selected && <section ref={selectedRecord} tabIndex={-1} className="work-delivery-record" aria-label={label('Submission detail', '交付详情')}>
           <h3>{label('Submission', '交付')} · {selected.id}</h3><button type="button" onClick={() => onOpenRequirement(selected.requirement_version)}>{label('Requirement', '要求')} v{selected.requirement_version}</button>
           {selected.run_id && <p>{label('Execution', '执行')} · <code>{selected.run_id}</code></p>}
           <h4>{label('Submitted versions', '已提交版本')}</h4>

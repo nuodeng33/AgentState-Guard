@@ -4,6 +4,8 @@ import { useI18n } from '../i18n/I18nProvider';
 import { formatDateTime } from '../i18n/format';
 import { dispatchFailure } from './DispatchWakeStatus';
 import type { WorkRunActivity, ExecutionTarget } from './WorkExecutionStatus';
+import type { ApiClient } from '../api/client';
+import TeamVerification, { reviewFeedback, TeamHandoffDetails, TeamOpenIssues } from './TeamVerification';
 
 export function teamStatus(team:WorkTeam, zh:boolean) {
   if (team.state === 'COMPLETED') return zh ? '成果已保存' : 'Result saved';
@@ -19,6 +21,16 @@ export function teamStatus(team:WorkTeam, zh:boolean) {
 export function teamReason(code: string | undefined, zh:boolean) {
   if (!code) return '';
   const entries: Record<string,[string,string]> = {
+    TEAM_RUN_LIMIT: ['剩余运行次数不足以完成本轮和复核，已暂停派工。','Not enough runs remain to finish and review this round. Dispatch paused.'],
+    TEAM_PLAN_TOO_LARGE: ['分工超过本轮可用次数，请核对带队人提交的计划。','The proposed tasks exceed the remaining runs. Check the lead’s plan.'],
+    TEAM_FILE_PATH_INVALID: ['请使用有效的相对文件路径。','Enter a valid relative file path.'],
+    TEAM_FILE_DUPLICATE: ['文件路径重复，请逐项核对。','Remove duplicate file names.'],
+    TEAM_FILE_WRITER_REQUIRED: ['需选择可写入的 Codex 成员。','Select a Codex member with write access.'],
+    TEAM_FILE_LIMIT: ['最多检查 12 个文件。','Select up to 12 file checks.'],
+    TEAM_FILES_UNAVAILABLE: ['缺少文件版本证据。请查阅原始运行。','File version evidence is missing. Check the original run.'],
+    TEAM_FILES_INCOMPLETE: ['交付文件尚未通过全部检查。','Some deliverable files have not passed their checks.'],
+    TEAM_HANDOFF_INCOMPLETE: ['交接记录不完整，请核对执行输出。','Handoff incomplete. Check the run output.'],
+    TEAM_HANDOFF_UNRESOLVED: ['交接仍有待解决事项，请查看断点。','The handoff has unresolved items. Review the checkpoints.'],
     TEAM_ROUND_LIMIT: ['已到轮次上限，核对反馈后可再授权一轮。', 'Round limit reached. Check the feedback before extending the team.'],
     TEAM_EXECUTION_FAILED: ['一名成员执行失败。请查看该次运行的原因。','An agent failed. Open the run to see why.'],
     TEAM_FAILED_WORKSPACE_UNCERTAIN: ['执行失败，目录可能已修改。先检查该次运行的文件变化，再安排后续任务。','The run failed and may have changed files. Inspect its changes before assigning more work.'],
@@ -50,6 +62,8 @@ export function teamReason(code: string | undefined, zh:boolean) {
 }
 
 type Props = {
+  client: ApiClient;
+  workId: string;
   team: WorkTeam;
   activity: WorkRunActivity[];
   name: (id:string) => string;
@@ -60,7 +74,7 @@ type Props = {
   onOpenArtifact?: (id:string,version:number) => void;
 };
 
-export default function TeamProgress({team,activity,name,disabled,onControl,onNew,onOpenRun,onOpenArtifact}:Props) {
+export default function TeamProgress({client,workId,team,activity,name,disabled,onControl,onNew,onOpenRun,onOpenArtifact}:Props) {
   const { locale } = useI18n();
   const zh = locale === 'zh-CN';
   const [confirmStop,setConfirmStop] = useState(false);
@@ -94,7 +108,8 @@ export default function TeamProgress({team,activity,name,disabled,onControl,onNe
           {step.completed_at && <> · {formatDateTime(step.completed_at,locale)}</>}</small></span>
       {step.run_id && <button type="button" aria-label={action+' · '+step.title}
         onClick={() => onOpenRun({sessionId:step.session_id,runId:step.run_id!})}>{action} ↗</button>}
-      {step.summary && <p>{step.summary}</p>}
+      {step.handoff ? <TeamHandoffDetails value={step.handoff}/> : step.summary &&
+        <p>{step.kind==='REVIEW' ? reviewFeedback(step.summary,zh) : step.summary}</p>}
     </li>;
   }
 
@@ -106,6 +121,10 @@ export default function TeamProgress({team,activity,name,disabled,onControl,onNe
     <ol className="team-route" aria-label={zh ? '本轮状态' : 'Round status'}>
       {stages.map(([key,label])=><li key={key} aria-current={key===team.phase?'step':undefined}>{label}</li>)}
     </ol>
+    {team.max_runs!=null && team.runs_used!=null && <div className="team-spend" data-reached={team.runs_used>=team.max_runs}>
+      <span>{zh?'已运行':'Runs'} <strong>{team.runs_used} / {team.max_runs}</strong> {zh?'次':''}</span>
+      {team.max_parallel!=null && <span>{zh?'最多并行 '+team.max_parallel+' 项':'Up to '+team.max_parallel+' in parallel'}</span>}
+    </div>}
     <details>
       <summary>{zh ? '目标与团队' : 'Goal and team'} · {team.session_ids.length}</summary>
       <p>{team.goal}</p>
@@ -120,8 +139,10 @@ export default function TeamProgress({team,activity,name,disabled,onControl,onNe
         onClick={() => onOpenArtifact(team.result!.artifact_id,team.result!.version)}>
         {zh ? '打开最终成果' : 'Open final result'} ↗</button>}
     </div>}
+    <TeamOpenIssues issues={team.open_issues}/>
+    <TeamVerification client={client} workId={workId} team={team} name={name} onOpenRun={onOpenRun}/>
     {team.feedback && <div className="team-feedback"><strong>{zh ? '复核意见' : 'Review feedback'}</strong>
-      <p>{team.feedback}</p></div>}
+      <p>{reviewFeedback(team.feedback,zh)}</p></div>}
     {team.state==='HELD' && <p role="status">{team.reason_code==='TEAM_ROUND_LIMIT' && !team.can_resume
       ? (zh?'已达到总轮次上限，请核对复核意见。':'The full round limit has been reached. Check the feedback.')
       : teamReason(team.reason_code,zh)}</p>}

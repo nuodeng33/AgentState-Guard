@@ -322,6 +322,10 @@ class StagePlanMixin:
             if not self._stage_dependencies_met(work_id, plan, step):
                 return
             if state == "WAITING":
+                if team:
+                    from .team_files import has_slot
+                    if not has_slot(conn,plan_id):
+                        return
                 busy = conn.execute(
                     """SELECT 1 FROM work_runs r JOIN work_sessions s ON s.id=r.session_id
                     LEFT JOIN work_stage_steps st ON st.run_id=r.id

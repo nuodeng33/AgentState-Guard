@@ -15,6 +15,7 @@
  */
 
 import { resolveApiUrl, type ApiUrlResolver } from './url';
+import { getDesktopStatus, isDesktop } from './desktop';
 
 /** Thrown when a session cannot be established even after one re-bootstrap. */
 export class SessionUnavailableError extends Error {
@@ -103,6 +104,7 @@ const REQUEST_TIMEOUT_MS = 5000;
 const IO_POST_TIMEOUT_MS = 60000;
 const IO_POST_PATH = /^\/api\/v1\/(?:recovery\/previews|protection\/scopes(?:\/[^/?#]+\/capture)?|device-link\/(?:enable|disable|network\/refresh)|works\/[^/?#]+\/division-preview)$/;
 const DISPATCH_PATH = /^\/api\/v1\/works\/[^/?#]+\/sessions\/[^/?#]+\/dispatch$/;
+const RUN_RECOVERY_PATH = /^\/api\/v1\/works\/[^/?#]+\/runs\/[^/?#]+\/recovery$/;
 // The Core can wait up to 120 seconds for a previously authorized environment.
 const DISPATCH_TIMEOUT_MS = 135000;
 const BOOTSTRAP_BUDGET_MS = 12000;
@@ -117,8 +119,34 @@ export function createApiClient(
   let bootstrapInFlight: Promise<string> | null = null;
   // Resolve fetch at call time so late-bound environments (tests, Tauri
   // injection) work; production uses the global fetch.
-  const callFetch: typeof fetch =
+  const transport: typeof fetch =
     fetchImpl ?? ((input, init) => fetch(input, init));
+  let hostGeneration: number | undefined;
+  async function readyGeneration() {
+    const host = await getDesktopStatus();
+    if (host.core_state !== 'ready') {
+      token = null;
+      throw new ApiRequestError('Desktop service unavailable', null, 'DESKTOP_CORE_UNAVAILABLE');
+    }
+    return host.restart_count;
+  }
+  // Bind a token to the desktop's current Core. Refresh it *before* a protected
+  // fetch when the sidecar restarted. Never replay a write on connection loss.
+  const callFetch: typeof fetch = !isDesktop() ? transport : async (input, init) => {
+    const generation = await readyGeneration();
+    const headers = new Headers(init?.headers);
+    if (!headers.has('X-Session-Token')) {
+      hostGeneration = generation;
+    } else if (generation !== hostGeneration || token !== headers.get('X-Session-Token')) {
+      if (generation !== hostGeneration) token = null;
+      const current = token ?? await bootstrapSession();
+      if (await readyGeneration() !== hostGeneration || !token || token !== current)
+        throw new ApiRequestError('Desktop service changed', null, 'DESKTOP_CORE_UNAVAILABLE');
+      headers.set('X-Session-Token', current);
+    }
+    if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return transport(input, { ...init, headers });
+  };
   // A deadline must settle independently of fetch/reader AbortSignal support.
   // The same timer covers headers and body; cleanup never waits on a hung reader.
   async function deadline<T>(operation: () => Promise<T>, milliseconds: number, abort?: () => void): Promise<T> {
@@ -206,7 +234,7 @@ export function createApiClient(
     try {
       return await fetchJson(urlResolver(path), {
         headers: { Accept: 'application/json', 'X-Session-Token': sessionToken },
-      });
+      }, RUN_RECOVERY_PATH.test(path) ? IO_POST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     } catch (error) {
       if (error instanceof ApiRequestError) throw error;
       throw new ApiRequestError('API unreachable');
@@ -248,7 +276,7 @@ export function createApiClient(
         },
         body: JSON.stringify(body),
       }, method === 'POST' && DISPATCH_PATH.test(path) ? DISPATCH_TIMEOUT_MS :
-        method === 'POST' && IO_POST_PATH.test(path) ? IO_POST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+        method === 'POST' && (IO_POST_PATH.test(path) || RUN_RECOVERY_PATH.test(path)) ? IO_POST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     } catch (error) {
       if (error instanceof ApiRequestError) throw error;
       throw new ApiRequestError('API unreachable');

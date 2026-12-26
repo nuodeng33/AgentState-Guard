@@ -20,6 +20,7 @@ import type {ConnectionSource} from '../pages/EnvironmentSourceControls';
 import WorkRunContext, { type RunContextChoice } from './WorkRunContext';
 import type { ExecutionTarget } from './WorkExecutionStatus';
 import { teamInProgress, type WorkTeam } from '../api/team';
+import WorkRunRecovery from './WorkRunRecovery';
 
 type PendingCommand = { signature: string; payload: Record<string, unknown>; path?: string };
 export type WorkSessionMemory = {
@@ -185,9 +186,10 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       (event.kind === 'OUTPUT_TRUNCATED' ? label('Output truncated', '输出已截断') : '');
   };
 
+  const pending = run && ['WAITING_APPROVAL','WAITING_INPUT'].includes(run.status) ? run.pending_responses : [];
   useEffect(() => {
     if (!visible) { revealedAction.current = null; return; }
-    const action = run?.pending_responses[0];
+    const action = pending[0];
     const id = action && `${run!.id}:${action.action_ref}`;
     if (!id) { revealedAction.current = null; return; }
     if (id === revealedAction.current) return;
@@ -196,11 +198,11 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       root.current?.querySelector('.work-run-response')?.scrollIntoView?.({ block: 'nearest' });
       revealedAction.current = id;
     }
-  }, [visible, run?.id, run?.pending_responses]);
+  }, [visible, run?.id, run?.status, run?.pending_responses]);
 
   useEffect(() => {
     if (!visible) { revealedRun.current = null; return; }
-    if (run?.pending_responses.length) return;
+    if (pending.length || run?.status === 'UNCERTAIN') return;
     if (run && revealedRun.current !== run.id && history.events.some(event => event.kind === 'TEXT')) {
       root.current?.querySelector('.work-run-events')?.scrollIntoView?.({ block: 'nearest' });
       revealedRun.current = run.id;
@@ -538,7 +540,6 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const active = runs.some(item => runIsActive(item.status)) || Boolean(run && runIsActive(run.status));
   const predecessor = run && runIsActive(run.status) ? run : runs.find(item => runIsActive(item.status));
   const queueUncertain = queueBlock.uncertain || Boolean(session && memory.pendingInstructions.has(`${workId}:${session.id}`));
-  const pending = run?.pending_responses ?? [];
   const coverage = typeof run?.coverage === 'string' ? displayCode(run.coverage) :
     run?.coverage && typeof run.coverage === 'object' ? displayCode((run.coverage as { status?: unknown }).status) : '';
   return <section className="work-sessions" ref={root} role="region" aria-label={label('Session management', '会话管理')}>
@@ -679,9 +680,15 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             {runIsActive(run.status) && run.status !== 'UNCERTAIN' && <button type="button" aria-label={label('Stop execution', '停止执行')} title={label('Stop execution', '停止执行')} disabled={busy || !session.capabilities.cancel || run.status === 'CANCELLING'} onClick={() => void cancelRun()}>■</button>}
           </header>
           {run.sharedContext && <WorkSharedContext value={run.sharedContext} frozen />}
-          {run.reason_code && <p>{displayCode(run.reason_code)}</p>}
+          {run.reason_code && <p>{run.reason_code==='RUN_HANDOFF_CONFIRMED'
+            ? label('Manually taken over. The original outcome is unknown. Directory version saved.', '已人工接管，原执行结果未知，已保存目录版本。')
+            : run.reason_code==='RUN_RECOVERY_DISCONNECT'
+              ? label('Disconnect requested. Verify the original run before taking over.', '已请求关闭原执行通道，核实后可接管。')
+              : displayCode(run.reason_code)}</p>}
           {run.requirement_version > 0 && <button type="button" onClick={() => onOpenRequirement(run.requirement_version)}>{label('Requirement', '要求')} v{run.requirement_version}</button>}
           {run.status === 'UNCERTAIN' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${run.id}:reconcile`, {}, `${executionBase(workId)}/runs/${encodeURIComponent(run.id)}/reconcile`, () => { setRefresh(value => value + 1); })}>{label('Reconcile execution', '核对执行结果')}</button>}
+          {run.status === 'UNCERTAIN' && <WorkRunRecovery key={run.id} client={client} workId={workId} runId={run.id}
+            onRecovered={() => setRefresh(value => value + 1)} />}
           {onDelivery && !runIsActive(run.status) && <button type="button" onClick={() => onDelivery({ sessionId: session.id, run, events: [...history.events], omitted: history.omitted })}>{label('Prepare delivery', '准备交付')}</button>}
           {pending.map(action => {
             const approval = action.kind === 'APPROVAL' || action.kind === 'TOOL_APPROVAL';

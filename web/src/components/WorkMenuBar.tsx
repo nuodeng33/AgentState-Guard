@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 
 import { useI18n } from '../i18n/I18nProvider';
 import { workspaceCopy } from '../pages/workspaceCopy';
+import WorkDesktopControls, {useDesktopStatus} from './WorkDesktopControls';
 import './WorkMenuBar.css';
 
 export interface WorkMenuBarProps {
@@ -22,6 +23,7 @@ export interface WorkMenuBarProps {
   onProtectionLinks?: () => void;
   onAgents?: () => void;
   onAppearance?: () => void;
+  onDesktopReady?: () => void;
   disabled?: boolean;
 }
 
@@ -29,7 +31,7 @@ type MenuName = 'file' | 'edit' | 'view';
 
 export function WorkMenuBar({
   onNewWork, onSave, onAllWork, onNewTask, onNewArtifact,
-  onBoard, onSpace, on3d, onEditWork, onReviseRequirement, onEditTask, onSessions, onDelivery, onRecovery, onProtectionLinks, onAgents, onAppearance, disabled = false,
+  onBoard, onSpace, on3d, onEditWork, onReviseRequirement, onEditTask, onSessions, onDelivery, onRecovery, onProtectionLinks, onAgents, onAppearance, onDesktopReady, disabled = false,
 }: WorkMenuBarProps) {
   const { locale } = useI18n();
   const copy = workspaceCopy[locale];
@@ -38,6 +40,15 @@ export function WorkMenuBar({
   const root = useRef<HTMLElement>(null);
   const triggers = useRef<Partial<Record<MenuName, HTMLButtonElement | null>>>({});
   const [open, setOpen] = useState<MenuName | null>(null);
+  const {status, check} = useDesktopStatus();
+  const wasUnavailable = useRef(false);
+  useEffect(() => {
+    if (!status) return;
+    const restored = status.core_state === 'ready' && wasUnavailable.current;
+    wasUnavailable.current = status.core_state !== 'ready';
+    if (restored) onDesktopReady?.();
+  }, [status,onDesktopReady]);
+  const [quitting, setQuitting] = useState(false);
   const focusEdge = useRef<'first' | 'last' | null>(null);
   const menus = [
     { name: 'file' as const, label: zh ? '文件' : 'File', items: [
@@ -47,6 +58,7 @@ export function WorkMenuBar({
       { label: copy.recovery, action: onRecovery },
       { label: zh ? '保护目录' : 'Protected directories', action: onProtectionLinks },
       { label: copy.back, action: onAllWork },
+      ...(status ? [{ label: zh ? '退出 ASG' : 'Quit ASG', action: () => setQuitting(true) }] : []),
     ] },
     { name: 'edit' as const, label: zh ? '编辑' : 'Edit', items: [
       { label: zh ? '工作信息' : 'Work information', action: onEditWork },
@@ -148,6 +160,8 @@ export function WorkMenuBar({
         >{item.label}</button>)}
       </div>}
     </div>)}
+    {status && <WorkDesktopControls status={status} check={check} disabled={disabled}
+      quitting={quitting} closeQuit={() => setQuitting(false)}/>}
   </nav>;
 }
 

@@ -168,10 +168,11 @@ export default function TeamPanel({client,workId,version,revision,requirement,se
         <button type="button" onClick={()=>void send(draft.pending!)}>{zh?'核对原请求':'Check original request'}</button></p>}
       {!snapshot && !failed && <p role="status">{zh?'正在读取团队…':'Loading team…'}</p>}
       {snapshot && (showProgress ?
-        <TeamProgress team={team} activity={activity} name={name} disabled={recording || failed}
+        <TeamProgress client={client} workId={workId} team={team} activity={activity} name={name} disabled={recording || failed}
           onControl={control} onOpenRun={onOpenRun} onOpenArtifact={onOpenArtifact}
           onNew={()=>keep({...freshDraft(requirement,version),editing:true})}/> :
-        <TeamBrief workId={workId} revision={revision} version={version} sharing={sharing} sessions={sessions} expanded={expanded}
+        <TeamBrief client={client} workId={workId} revision={revision} version={version} sharing={sharing} sessions={sessions} expanded={expanded}
+          previous={team || undefined}
           activity={activity} sessionName={sessionName} draft={draft.brief} ready={ready && !failed} disabled={recording}
           onEdit={brief=>{keep({brief,editing:true});setRejected('');}} onAdd={onCreate} onStart={start}/>)}
       {sending && <p role="status">{zh?'正在核对回执…':'Checking receipt…'}</p>}

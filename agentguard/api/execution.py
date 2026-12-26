@@ -23,6 +23,7 @@ from agentguard.execution.models import (
     SessionMutation,
     StartRun,
     StartTeam,
+    TeamFilesPreview,
     WorkSharing,
 )
 from agentguard.execution.service import TERMINAL
@@ -79,6 +80,19 @@ def execution_router(runtime, planner=lambda: None):
     @root.post('/team', status_code=201)
     def start_team(work_id: UUID, command: StartTeam):
         return invoke('start_team', str(work_id), command, write=True)
+
+    @root.post('/team-files-preview')
+    def preview_team_files(work_id: UUID, command: TeamFilesPreview):
+        return invoke('team_files_preview', str(work_id), command)
+
+    @root.get('/team/{team_id}/file')
+    def team_file(work_id: UUID, team_id: UUID, run_id: UUID,
+                  version_id: str = Query(min_length=1, max_length=96),
+                  path: str = Query(min_length=1, max_length=240)):
+        snapshot = invoke('team_file', str(work_id), str(team_id), path, version_id, str(run_id))
+        if isinstance(snapshot, JSONResponse):
+            return snapshot
+        return JSONResponse(snapshot, headers={'Cache-Control': 'no-store'})
 
     @root.post('/team/{team_id}/{action}')
     def team_action(work_id: UUID, team_id: UUID, action: Literal['pause','resume','stop'], command: SessionMutation):
@@ -273,6 +287,8 @@ def execution_router(runtime, planner=lambda: None):
             return JSONResponse({'reason_code': getattr(error, 'code', getattr(error, 'reason_code', 'RUN_RECONCILIATION_UNAVAILABLE'))},
                                 status_code=getattr(error, 'status', 503))
 
+    from .run_recovery import run_recovery_router
+    root.include_router(run_recovery_router(runtime))
     return root
 
 

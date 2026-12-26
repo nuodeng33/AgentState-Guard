@@ -1,29 +1,62 @@
-// AgentState Guard Desktop — Sidecar lifecycle manager
-//
-// Spawns the Python backend (agentguard-sidecar), waits for readiness,
-// and handles clean shutdown on app exit.
-
-use serde::Serialize;
+//! Own the bundled Core process and its descendants. Only the desktop may
+//! replace this handle. Other applications on the same port are never adopted.
 use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
-use std::time::Duration;
-use tauri::Manager;
 
-const SIDECAR_PORT: u16 = 8787;
+pub const SIDECAR_PORT: u16 = 8787;
 const SIDECAR_HOST: &str = "127.0.0.1";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-#[derive(Serialize, Clone)]
-pub struct SidecarState {
-    pub pid: u32,
-    pub port: u16,
-    pub ready: bool,
+pub struct Sidecar {
+    child: Child,
+    #[cfg(windows)]
+    job: crate::windows_guard::Job,
 }
 
-pub struct SidecarProcess(pub Mutex<Option<Child>>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listener {
+    Absent,
+    Owned,
+    Conflict,
+}
+
+pub fn port_is_free() -> bool {
+    #[cfg(windows)]
+    return matches!(crate::windows_guard::listener(), Ok(None));
+    #[cfg(not(windows))]
+    return std::net::TcpListener::bind((SIDECAR_HOST, SIDECAR_PORT)).is_ok();
+}
+
+impl Sidecar {
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub fn listener(&self) -> Listener {
+        #[cfg(windows)]
+        return match crate::windows_guard::listener() {
+            Ok(None) => Listener::Absent,
+            Ok(Some(pid)) if self.job.owns(pid) => Listener::Owned,
+            _ => Listener::Conflict,
+        };
+        #[cfg(not(windows))]
+        return if port_is_free() {
+            Listener::Absent
+        } else {
+            Listener::Owned
+        };
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Sidecar {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 
 fn open_sidecar_logs(data_dir: &str) -> Result<(File, File), String> {
     let log_dir = PathBuf::from(data_dir).join("logs");
@@ -98,9 +131,7 @@ fn resolve_sidecar() -> Result<PathBuf, String> {
     Err(format!("Sidecar binary not found in {}", exe_dir.display()))
 }
 
-/// Spawn the sidecar process. Readiness is verified externally by the
-/// CI smoke test (TcpClient check) — not by blocking inside setup().
-pub fn spawn(data_dir: &str) -> Result<(Child, u32), String> {
+pub fn spawn(data_dir: &str) -> Result<Sidecar, String> {
     let sidecar_path = resolve_sidecar()?;
     let desktop_executable = std::env::current_exe()
         .and_then(|path| path.canonicalize())
@@ -118,52 +149,28 @@ pub fn spawn(data_dir: &str) -> Result<(Child, u32), String> {
         .env("ASG_DESKTOP_EXECUTABLE", desktop_executable)
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
-    configure_no_window(&mut command);
-    let child = command
-        .spawn()
-        .map_err(|e| format!("Failed to spawn sidecar: {}", e))?;
-
-    let pid = child.id();
-    eprintln!("[sidecar] spawned PID={}", pid);
-    Ok((child, pid))
-}
-
-/// Terminate a sidecar process and wait for it to exit.
-pub fn terminate(child: &mut Child) -> Result<(), String> {
-    let pid = child.id();
-    eprintln!("[sidecar] terminating PID={}", pid);
 
     #[cfg(windows)]
-    {
-        // On Windows, use taskkill to ensure the entire process tree is killed
-        let mut command = Command::new("taskkill");
-        command.args(["/F", "/T", "/PID", &pid.to_string()]);
-        configure_no_window(&mut command);
-        let _ = command.output();
-    }
-    #[cfg(not(windows))]
-    {
+    let job = {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        crate::windows_guard::Job::new().map_err(|e| format!("Cannot own Core: {e}"))?
+    };
+    #[allow(unused_mut)]
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Cannot start Core: {e}"))?;
+    #[cfg(windows)]
+    if let Err(e) = job.start_suspended_child(&child) {
+        // No taskkill or PID traversal: only the handle returned by spawn().
         let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("Cannot start owned Core: {e}"));
     }
-
-    // Wait for process to exit
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                eprintln!("[sidecar] exited with status {}", status);
-                return Ok(());
-            }
-            Ok(None) => {}
-            Err(e) => {
-                eprintln!("[sidecar] wait error: {}", e);
-                return Ok(());
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            eprintln!("[sidecar] WARNING: process did not exit within 5s, continuing");
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    Ok(Sidecar {
+        child,
+        #[cfg(windows)]
+        job,
+    })
 }

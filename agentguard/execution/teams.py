@@ -9,7 +9,7 @@ from agentguard.evidence.models import EventType
 from agentguard.work.service import WorkError
 from agentguard.work.vector_index import purge_team_vectors
 
-from . import team_protocol
+from . import handoff, team_files, team_protocol
 
 
 def _rows(cursor):
@@ -96,27 +96,66 @@ class TeamMixin:
         self._stage_guard(session["work_id"], row[0], row[1])
         return row[0]
 
-    def release_team_session(self, session_id, generation, plan_id):
-        """Retire only a channel started by this team, when its last use is settled."""
+    def release_team_session(
+        self, session_id, generation, plan_id, *, resumable=False, demand=False
+    ):
+        """Release an owned connection without relinquishing the authorized native identity."""
         from .service import ACTIVE, now
 
-        # Neither terminal state can be resumed. Avoid taking a writer lock during planning.
+        # Cheap screen first. Re-check both ownership and current use under the writer lock.
         state = self.conn.execute(
             "SELECT state FROM work_stage_plans WHERE id=?", (plan_id,)
         ).fetchone()
-        if not state or state[0] not in ("COMPLETED", "REVOKED"):
+        if not state or (
+            state[0] in ("ACTIVE", "HELD")
+            and (not resumable or (state[0] == "ACTIVE" and not demand))
+        ):
             return False
         with self.db.transaction() as conn:
-            if conn.execute(
-                "SELECT 1 FROM work_runs WHERE session_id=? AND state IN ("
+            reserved = self.reserved_team(session_id)
+            if reserved and (not resumable or (reserved[1] == "ACTIVE" and not demand)):
+                return False
+            active = conn.execute(
+                """SELECT r.id,st.plan_id,st.task_id,r.state,r.dispatch_state,r.generation
+                   FROM work_runs r LEFT JOIN work_stage_steps st ON st.run_id=r.id
+                   WHERE r.session_id=? AND r.state IN ("""
                 + ",".join("?" for _ in ACTIVE)
                 + ")",
                 (session_id, *ACTIVE),
+            ).fetchall()
+            for run_id, plan, _, state, sent, owner in active:
+                if (
+                    not reserved
+                    or reserved[0] != plan
+                    or reserved[1] != "HELD"
+                    or state != "QUEUED"
+                    or sent != "NOT_SENT"
+                    or owner != generation
+                    or conn.execute(
+                        "SELECT 1 FROM work_run_events WHERE run_id=? AND type='DISPATCH_INTENT'",
+                        (run_id,),
+                    ).fetchone()
+                ):
+                    return False
+            if conn.execute(
+                """SELECT 1 FROM work_pending_instructions
+                   WHERE session_id=? AND state IN ('PENDING','HELD') LIMIT 1""",
+                (session_id,),
             ).fetchone():
                 return False
-            if self.reserved_team(session_id):
+            # A paused step can still say RUNNING after its run has finished.
+            # The active-run test above is authoritative. Never modify that receipt.
+            preparing = conn.execute(
+                """SELECT plan_id,task_id,run_id FROM work_stage_steps
+                   WHERE session_id=? AND state='STARTING'""",
+                (session_id,),
+            ).fetchall()
+            if any(
+                run or not reserved or plan != reserved[0] or reserved[1] != "HELD"
+                for plan, _, run in preparing
+            ):
                 return False
-            return (
+            released = (
                 conn.execute(
                     """UPDATE work_sessions SET state='DISCONNECTED',generation=NULL,
                 reason_code='TEAM_SESSION_RELEASED',revision=revision+1,updated_at=?
@@ -125,6 +164,32 @@ class TeamMixin:
                 ).rowcount
                 == 1
             )
+            if released:
+                # The provider send must first commit DISPATCH_INTENT under the
+                # same writer lock. A paused, unsent queue entry can be retired.
+                for run_id, plan, task, *_ in active:
+                    timestamp = now()
+                    self.append(
+                        conn,
+                        run_id,
+                        "RECONCILIATION",
+                        {
+                            "reason_code": "TEAM_SESSION_RELEASED",
+                            "dispatch_state": "NOT_SENT",
+                            "previous_state": "QUEUED",
+                        },
+                    )
+                    conn.execute(
+                        """UPDATE work_runs SET state='INTERRUPTED',reason_code='RUN_NOT_DISPATCHED',
+                        revision=revision+1,updated_at=?,completed_at=? WHERE id=?""",
+                        (timestamp, timestamp, run_id),
+                    )
+                    self.reset_unsent_step(plan, task)
+                # No run exists for these reservations. A later resume must
+                # obtain a new wake receipt instead of using a stale revision.
+                for plan, task, _ in preparing:
+                    self.reset_unsent_step(plan, task)
+            return released
 
     def _team_members(self, plan_id):
         return _rows(
@@ -159,14 +224,16 @@ class TeamMixin:
         if not team:
             raise WorkError("TEAM_NOT_FOUND", 404)
         members = self._team_members(plan_id)
+        policy = team_files.controls(self.conn, plan_id)
         steps = _rows(
             self.conn.execute(
                 """
             SELECT st.task_id,st.session_id,t.title,n.kind,n.round,st.state,st.reason_code,st.run_id,
                    st.deps_json,st.activated_at,c.completed_at,substr(n.summary,1,480) AS summary,
-                   r.state AS run_state
+                   r.state AS run_state,h.handoff_json
             FROM work_team_nodes n JOIN work_stage_steps st ON st.task_id=n.task_id AND st.plan_id=n.plan_id
             JOIN work_tasks t ON t.id=n.task_id
+            LEFT JOIN work_team_handoffs h ON h.task_id=n.task_id
             LEFT JOIN work_stage_completions c ON c.task_id=n.task_id
             LEFT JOIN work_runs r ON r.id=st.run_id WHERE n.plan_id=? ORDER BY n.rowid""",
                 (plan_id,),
@@ -174,6 +241,9 @@ class TeamMixin:
         )
         for step in steps:
             step["depends_on"] = json.loads(step.pop("deps_json"))
+            saved_note = step.pop("handoff_json")
+            if saved_note:
+                step["handoff"] = json.loads(saved_note)
         state, reason = plan["state"], plan["reason_code"]
         if state == "REVOKED":
             state = "STOPPED"
@@ -226,9 +296,11 @@ class TeamMixin:
                     }
                     for m in members
                 ],
+                "open_issues": handoff.outstanding(self.conn, plan_id),
                 "steps": steps,
                 "result": result,
                 "can_resume": can_resume,
+                **policy,
                 **{
                     k: team[k]
                     for k in (
@@ -252,6 +324,16 @@ class TeamMixin:
                 (work_id,),
             ).fetchone()
             return self._team_status(work_id, row[0] if row else None)
+
+    def team_files_preview(self, work_id, command):
+        self.work._work(self.conn, work_id)
+        return {"files": team_files.suggest_files(command.goal, command.criteria)}
+
+    def team_file(self, work_id, plan_id, path, version_id, run_id):
+        with self.db.transaction(immediate=False):
+            return team_files.file_snapshot(
+                self, work_id, plan_id, path, version_id, run_id
+            )
 
     def start_team(self, work_id, command):
         from .service import ACTIVE, digest, encoded, reject_sensitive
@@ -344,6 +426,7 @@ class TeamMixin:
                         session["native_session_id"],
                     ),
                 )
+            team_files.initialize(conn, plan_id, command, members)
             self._add_plan_step(work_id, plan_id, timestamp, [])
             self.ledger(
                 conn,
@@ -503,6 +586,15 @@ class TeamMixin:
 
     def _next_round(self, work_id, plan_id, timestamp, *, extend=False):
         team = self._team_data(plan_id)
+        budget = team_files.controls(self.conn, plan_id)
+        if budget["runs_used"] + 3 > budget["max_runs"]:
+            if extend:
+                raise WorkError("TEAM_RUN_LIMIT")
+            self.conn.execute(
+                "UPDATE work_stage_plans SET state='HELD',reason_code='TEAM_RUN_LIMIT' WHERE id=?",
+                (plan_id,),
+            )
+            return
         if team["round"] >= team["max_rounds"] and not extend:
             self.conn.execute(
                 """UPDATE work_stage_plans SET state='HELD',reason_code='TEAM_ROUND_LIMIT'
@@ -623,6 +715,9 @@ class TeamMixin:
             for _, state, alias, title in jobs
             if state != "COMPLETED"
         ]
+        # An independent sibling may have changed a previously verified file
+        # even when a different branch failed. Never carry its old verdict forward.
+        team_files.verify(self, plan_id)
         if missing:
             feedback = (
                 "保留已完成的成果，重新安排以下未完成工作，优先改派给其他有能力的成员。\n"
@@ -685,11 +780,13 @@ class TeamMixin:
         sources = _rows(
             self.conn.execute(
                 """
-            SELECT n.task_id,n.round,st.run_id,t.title,m.alias AS agent,n.summary,c.snapshot_json FROM work_team_nodes n
+            SELECT n.task_id,n.round,st.run_id,t.title,m.alias AS agent,n.summary,c.snapshot_json,
+                   h.handoff_json,n.receipt_json FROM work_team_nodes n
             JOIN work_tasks t ON t.id=n.task_id
             JOIN work_stage_steps st ON st.task_id=n.task_id AND st.plan_id=n.plan_id
             JOIN work_team_members m ON m.plan_id=n.plan_id AND m.session_id=st.session_id
             JOIN work_stage_completions c ON c.run_id=st.run_id AND c.task_id=n.task_id
+            LEFT JOIN work_team_handoffs h ON h.task_id=n.task_id
             WHERE n.plan_id=? AND n.kind='EXECUTE' AND st.state='COMPLETED' AND
               (n.task_id IN (SELECT value FROM json_each(
                   (SELECT deps_json FROM work_stage_steps WHERE plan_id=? AND task_id=?)))
@@ -699,10 +796,28 @@ class TeamMixin:
                 (plan_id, plan_id, task_id, kind, number, kind, number, kind, number),
             )
         )
+        policy = team_files.controls(self.conn, plan_id)
         for source in sources:
             evidence = json.loads(source.pop("snapshot_json"))["execution"]
             source["version_id"] = evidence["version_id"]
+            saved = source.pop("handoff_json")
+            note = handoff.recorded(
+                self.conn,
+                saved,
+                source["run_id"],
+                source["summary"],
+                source.pop("receipt_json"),
+            )
+            source.update(handoff.for_recipient(note))
             source["summary"] = _shorten(source["summary"], 14000 // len(sources))
+        # Avoid a partial set of warnings if a very long chain exceeds the event budget.
+        if len(json.dumps(sources, ensure_ascii=True)) > 162000:
+            raise WorkError("TEAM_HANDOFF_INCOMPLETE")
+        verified = [
+            {"path": r["path"], "state": r["state"], "reason": r["reason_code"]}
+            for r in policy["verification"]["checks"]
+            if r["state"] != "PENDING"
+        ]
         return {
             "id": plan_id,
             "kind": kind,
@@ -711,7 +826,24 @@ class TeamMixin:
             "criteria": team["criteria"],
             "feedback": team["feedback"],
             "handoffs": sources,
+            "required_files": team_files.rules_for_prompt(self.conn, plan_id),
+            "max_jobs": min(8, max(1, policy["max_runs"] - policy["runs_used"] - 2)),
+            "verification": verified,
+            "open_issues": handoff.outstanding(self.conn, plan_id),
         }
+
+    def _hold_at_run_limit(self, plan_id, task_id, summary, receipts):
+        self.conn.execute(
+            "UPDATE work_teams SET feedback=? WHERE plan_id=?", (summary, plan_id)
+        )
+        self.conn.execute(
+            "UPDATE work_stage_plans SET state='HELD',reason_code='TEAM_RUN_LIMIT' WHERE id=?",
+            (plan_id,),
+        )
+        self.conn.execute(
+            "UPDATE work_team_nodes SET summary=?,receipt_json=? WHERE task_id=?",
+            (summary, receipts, task_id),
+        )
 
     def finish_team_step(self, work_id, plan_id, task_id, run, timestamp):
         """Seal output, decide the next stage and persist it in the same transaction."""
@@ -736,50 +868,95 @@ class TeamMixin:
         output, refs = team_protocol.read_output(conn, run["id"])
         summary = _shorten(output, 12000)
         if kind == "EXECUTE":
+            observed = json.loads(run["input_json"])["team"].get("open_issues", [])
+            note = handoff.extract(output, assigned={item["id"] for item in observed})
+            conn.execute(
+                "INSERT INTO work_team_handoffs(task_id,handoff_json) VALUES(?,?)",
+                (task_id, encoded(note)),
+            )
             self._finish_workers(work_id, plan_id, timestamp)
         else:
             members = self._team_members(plan_id)
             lead_alias = next(m["alias"] for m in members if m["session_id"] == lead)
+            limits = team_files.controls(conn, plan_id)
+            remaining = limits["max_runs"] - limits["runs_used"]
             try:
                 data = team_protocol.parse_lead_output(
                     output, kind, members, lead_alias
                 )
+                if kind == "PLAN" and len(data.assignments) + 1 > remaining:
+                    # Leave room for the review. A shorter proposal is possible
+                    # only if correction + one worker + review still fit.
+                    if not repair and remaining >= 3:
+                        raise WorkError("TEAM_PLAN_TOO_LARGE")
+                    summary = f"剩余 {remaining} 次，本次分工需要 {len(data.assignments)} 次执行和 1 次复核。"
+                    self._hold_at_run_limit(
+                        plan_id, task_id, summary, encoded(refs)
+                    )
+                    return
             except WorkError as error:
                 # One format repair, never a repeated worker turn or an expanded roster.
                 if repair or error.code not in {
                     "TEAM_INVALID_PLAN",
                     "TEAM_INVALID_REVIEW",
+                    "TEAM_PLAN_TOO_LARGE",
                 }:
                     raise
+                if remaining < (3 if kind == "PLAN" else 1):
+                    why = (
+                        "校正分工、执行和复核至少需要 3 次"
+                        if kind == "PLAN"
+                        else "校正复核需要 1 次"
+                    )
+                    self._hold_at_run_limit(
+                        plan_id, task_id, f"剩余 {remaining} 次，{why}。", encoded(refs)
+                    )
+                    return
                 original = conn.execute(
                     "SELECT instruction FROM work_stage_steps WHERE plan_id=? AND task_id=?",
                     (plan_id, task_id),
                 ).fetchone()[0]
+                too_large = error.code == "TEAM_PLAN_TOO_LARGE"
                 self._add_team_node(
                     work_id,
                     plan_id,
                     timestamp,
                     kind,
                     lead,
-                    "校正分工格式" if kind == "PLAN" else "校正复核格式",
-                    "Your previous response failed format validation. Return only a valid JSON object.\n"
+                    "精简分工并预留复核"
+                    if too_large
+                    else "校正分工格式"
+                    if kind == "PLAN"
+                    else "校正复核格式",
+                    (
+                        "The previous plan exceeded the run limit. Combine related work without dropping any requirement.\n"
+                        if too_large
+                        else "Your previous response failed format validation. Return only a valid JSON object.\n"
+                    )
                     + original,
                     [task_id],
                     repair=1,
                 )
-                summary = "格式需校正，已请带队人重新提交。"
+                summary = (
+                    "已请带队人合并任务并预留复核次数。"
+                    if too_large
+                    else "格式需校正，已请带队人重新提交。"
+                )
             else:
                 reject_sensitive(data.model_dump())
                 if kind == "PLAN":
                     self._assign_team_work(work_id, plan_id, timestamp, task_id, data)
                     summary = " · ".join(job.title for job in data.assignments)
                 else:
-                    summary = data.feedback
+                    reasons = self._review_blockers(plan_id)
+                    summary = "\n".join(reasons) if reasons else data.feedback
+                    if reasons and data.decision == "REVISE":
+                        summary += "\n" + data.feedback
                     conn.execute(
                         "UPDATE work_teams SET feedback=? WHERE plan_id=?",
-                        (data.feedback, plan_id),
+                        (summary, plan_id),
                     )
-                    if data.decision == "PASS":
+                    if data.decision == "PASS" and not reasons:
                         self._publish_team_result(
                             work_id, plan_id, run, timestamp, data, refs
                         )
@@ -789,6 +966,22 @@ class TeamMixin:
             "UPDATE work_team_nodes SET summary=?,receipt_json=? WHERE task_id=?",
             (summary, encoded(refs), task_id),
         )
+
+    def _review_blockers(self, plan_id):
+        """The lead cannot waive mandatory checks or unaddressed blockers from any round."""
+        reasons = []
+        for check in team_files.verify(self, plan_id):
+            if check["state"] != "PASSED":
+                reasons.append(
+                    "文件核验未通过 · " + check["path"] + " · " + check["reason_code"]
+                )
+        for item in handoff.outstanding(self.conn, plan_id):
+            reasons.append(
+                f"未解决 · {item['id']} · {item['title']} · {item['problem']}"
+            )
+        if sum(map(len, reasons)) > 8000:
+            raise WorkError("TEAM_HANDOFF_INCOMPLETE")
+        return reasons
 
     def _held_steps_recoverable(self, plan_id):
         rows = self.conn.execute(
@@ -810,6 +1003,9 @@ class TeamMixin:
                 "TEAM_CHECKPOINT_INCOMPLETE",
                 "TEAM_OUTPUT_MISSING",
                 "TEAM_OUTPUT_TOO_LARGE",
+                "TEAM_RUN_LIMIT",
+                "TEAM_HANDOFF_INCOMPLETE",
+                "TEAM_HANDOFF_UNRESOLVED",
                 "TEAM_MEMBER_NOT_AUTHORIZED",
                 "TEAM_DUPLICATE_MEMBER",
                 "TEAM_FAILED_WORKSPACE_UNCERTAIN",

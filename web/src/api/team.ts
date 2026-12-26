@@ -1,6 +1,16 @@
 import { ApiRequestError } from './client';
 import { canDispatch, type RunStatus, type WorkSession } from './execution';
 
+export type TeamFileRule = { path:string; session_id?:string|null; contains?:string };
+export type TeamFileCheck = {
+  path:string; session_id:string|null; contains:string|null; state:'PENDING'|'PASSED'|'FAILED';
+  reason_code?: string | null; run_id:string|null; version_id:string|null; bytes:number|null; sha256:string|null;
+};
+export type TeamHandoff = {
+  summary:string; unresolved:string[]; checks:string[]; decisions:string[]; files:string[]; truncated:boolean;
+  resolutions?: {id:string; evidence:string}[];
+};
+
 export interface TeamStep {
   task_id: string;
   session_id: string;
@@ -15,6 +25,7 @@ export interface TeamStep {
   depends_on: string[];
   completed_at?: string | null;
   summary?: string | null;
+  handoff?: TeamHandoff | null;
 }
 
 export interface WorkTeam {
@@ -28,6 +39,11 @@ export interface WorkTeam {
   criteria: string;
   round: number;
   max_rounds: number;
+  max_runs?: number;
+  max_parallel?: number;
+  runs_used?: number;
+  open_issues?: {id:string; title:string; problem:string}[];
+  verification?: { state:'UNSPECIFIED'|'PENDING'|'PASSED'|'FAILED'; checks:TeamFileCheck[] };
   requirement_version: number;
   lead_session_id: string;
   session_ids: string[];
@@ -42,6 +58,9 @@ export interface WorkTeam {
 export type TeamSnapshot = { work_revision: number; team: WorkTeam | null };
 export type TeamInstruction = Pick<WorkTeam, 'goal'|'criteria'|'session_ids'|'requirement_version'|'max_rounds'> & {
   lead_session_id: string | null;
+  files?: TeamFileRule[];
+  max_runs?: number;
+  max_parallel?: number;
 };
 type TeamCommand = { request_id: string; expected_revision: number };
 export type TeamRequest = {
@@ -58,6 +77,25 @@ export function teamInProgress(team?: WorkTeam | null): team is WorkTeam & {stat
   return !!team && !['COMPLETED','STOPPED'].includes(team.state);
 }
 
+function validHandoff(note: TeamHandoff) {
+  return typeof note.summary === 'string' && typeof note.truncated === 'boolean' &&
+    (note.resolutions == null || Array.isArray(note.resolutions) &&
+      note.resolutions.every(entry=>typeof entry?.id==='string' && typeof entry.evidence==='string')) &&
+    [note.unresolved,note.checks,note.decisions,note.files].every(field =>
+      Array.isArray(field) && field.every(entry => typeof entry === 'string'));
+}
+
+function validChecks(team: WorkTeam) {
+  const verification = team.verification;
+  if (verification == null) return true;
+  return ['UNSPECIFIED','PENDING','PASSED','FAILED'].includes(verification.state) &&
+    Array.isArray(verification.checks) && verification.checks.every(check =>
+      check && typeof check.path === 'string' && ['PENDING','PASSED','FAILED'].includes(check.state) &&
+      (check.session_id == null || team.session_ids.includes(check.session_id)) &&
+      (check.bytes == null || Number.isSafeInteger(check.bytes)) &&
+      [check.contains,check.run_id,check.version_id,check.sha256].every(field => field == null || typeof field === 'string'));
+}
+
 export function readTeamSnapshot(value: TeamSnapshot, workId: string): TeamSnapshot {
   const invalid = () => new ApiRequestError('Invalid team receipt');
   if (!value || !Number.isSafeInteger(value.work_revision)) throw invalid();
@@ -66,7 +104,12 @@ export function readTeamSnapshot(value: TeamSnapshot, workId: string): TeamSnaps
   if (!team?.id || (team.work_id && team.work_id !== workId) || !Number.isSafeInteger(team.revision) ||
     !['ACTIVE','PAUSED','HELD','STOPPED','COMPLETED'].includes(team.state) ||
     !Array.isArray(team.session_ids) || !team.session_ids.includes(team.lead_session_id) ||
-    !Array.isArray(team.steps) || team.steps.some(step => !step?.task_id || !team.session_ids.includes(step.session_id)) ||
+    !Array.isArray(team.steps) || team.steps.some(step => !step?.task_id || !team.session_ids.includes(step.session_id) ||
+      (step.handoff != null && !validHandoff(step.handoff))) ||
+    !validChecks(team) || (team.feedback != null && typeof team.feedback !== 'string') ||
+    (team.open_issues != null && (!Array.isArray(team.open_issues) || team.open_issues.some(issue=>
+      typeof issue?.id!=='string' || typeof issue.title!=='string' || typeof issue.problem!=='string'))) ||
+    [team.runs_used,team.max_runs,team.max_parallel].some(n => n != null && !Number.isSafeInteger(n)) ||
     (team.result && (!team.result.artifact_id || !Number.isSafeInteger(team.result.version) || typeof team.result.body !== 'string'))) {
     throw invalid();
   }

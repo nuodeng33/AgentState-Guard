@@ -638,12 +638,13 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
             work = self.work._work(conn, work_id)
             ranked = '''WITH ranked AS (
                 SELECT r.id,r.session_id,r.state,r.requirement_version,r.updated_at,s.provider,
-                       COALESCE(st.task_id,s.task_id) AS task_id,s.nickname,s.source_id,st.state AS step_state,
+                       COALESCE(st.task_id,s.task_id) AS task_id,s.nickname,s.source_id,st.state AS step_state,r.reason_code,
                        ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY r.created_at DESC,r.rowid DESC) AS position
                   FROM work_runs r JOIN work_sessions s ON s.id=r.session_id LEFT JOIN work_stage_steps st ON st.run_id=r.id WHERE r.work_id=?
             ) '''
             attention = (' FROM ranked WHERE state IN (' + ','.join('?' * len(ACTIVE)) +
-                         ") OR (state IN ('FAILED','INTERRUPTED') AND position=1 AND COALESCE(step_state,'')<>'FAILED')")
+                         ") OR (state IN ('FAILED','INTERRUPTED') AND position=1 AND COALESCE(step_state,'')<>'FAILED'"
+                         " AND reason_code<>'RUN_HANDOFF_CONFIRMED')")
             fields = 'SELECT id,session_id,state,requirement_version,updated_at,provider,task_id,nickname,source_id'
             params = (work_id, *ACTIVE)
             counts = dict(conn.execute(ranked + 'SELECT state,COUNT(*)' + attention + ' GROUP BY state', params))

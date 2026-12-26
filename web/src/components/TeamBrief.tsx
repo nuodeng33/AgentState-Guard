@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { canDispatch, runIsActive, type WorkSession } from '../api/execution';
-import { eligibleForTeam, type TeamInstruction } from '../api/team';
+import type { ApiClient } from '../api/client';
+import { canDispatch, executionBase, runIsActive, type WorkSession } from '../api/execution';
+import { eligibleForTeam, type TeamFileRule, type TeamInstruction, type WorkTeam } from '../api/team';
 import { useI18n } from '../i18n/I18nProvider';
 import type { WorkRunActivity } from './WorkExecutionStatus';
 import TeamPreview from './TeamPreview';
+import TeamRequirements, {defaults, fileIssue} from './TeamRequirements';
 
 type Props = {
+  client: ApiClient;
   workId: string;
   version: number;
   revision: number;
@@ -14,6 +17,7 @@ type Props = {
   activity: WorkRunActivity[];
   sessionName: (session: WorkSession) => string;
   draft: TeamInstruction;
+  previous?: WorkTeam;
   onEdit: (draft: TeamInstruction) => void;
   onStart: (draft: TeamInstruction) => void;
   onAdd: (session?: WorkSession) => void;
@@ -22,10 +26,10 @@ type Props = {
   expanded: boolean;
 };
 
-export default function TeamBrief({ workId, version, revision, sharing, sessions, activity, sessionName,
-  draft, onEdit, onStart, onAdd, disabled, ready, expanded }: Props) {
+export default function TeamBrief({ client, workId, version, revision, sharing, sessions, activity, sessionName,
+  draft, previous, onEdit, onStart, onAdd, disabled, ready, expanded }: Props) {
   const zh = useI18n().locale === 'zh-CN';
-  const [review, setReview] = useState<string | null>(null);
+  const [review, setReview] = useState<{ signature:string; files?:TeamFileRule[]; failed?:boolean } | null>(null);
   const members = sessions.filter(s => s.work_id === workId && s.status !== 'ARCHIVED');
   const candidates = members.filter(s => !s.task_id);
   const taskMembers = members.filter(s => s.task_id && canDispatch(s));
@@ -44,7 +48,25 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
   const signature = JSON.stringify([revision, sharing, draft, criteria, selected.map(s =>
     [s.id, sessionName(s), s.provider, s.source_id, s.native_session_id, s.scope_id, s.scope_root,
       s.read_only, s.dispatch_readiness?.state, s.dispatch_readiness?.source_kind])]);
-  const current = valid && signature === review;
+  const current = valid && signature === review?.signature;
+  const writers = selected.filter(s => s.provider==='CODEX' && !s.read_only).map(s=>({id:s.id,name:label(s)}));
+  const {runs,parallel} = defaults(draft);
+  const filesError = fileIssue(review?.files ?? draft.files ?? [],writers,zh);
+
+  async function prepare() {
+    const attempt = {signature, files: draft.files};
+    setReview(attempt);
+    if (draft.files !== undefined) return;
+    try {
+      const value = await client.post<{files:{path:string}[]}>(executionBase(workId)+'/team-files-preview',
+        {goal:draft.goal.trim(),criteria});
+      if (!Array.isArray(value?.files) || value.files.some(f=>typeof f?.path!=='string')) throw Error('Missing file list');
+      const files=value.files.map(f=>({path:f.path}));
+      setReview(old=>old===attempt ? {signature,files} : old);
+    } catch {
+      setReview(old=>old===attempt ? {signature,failed:true} : old);
+    }
+  }
 
   function edit(changes: Partial<TeamInstruction>) {
     onEdit({ ...draft, ...changes });
@@ -53,7 +75,8 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
 
   function toggle(id: string) {
     const ids = draft.session_ids.includes(id) ? draft.session_ids.filter(i => i !== id) : [...draft.session_ids, id];
-    edit({session_ids: ids, lead_session_id: draft.lead_session_id === id ? null : draft.lead_session_id});
+    edit({session_ids:ids, lead_session_id:draft.lead_session_id===id ? null : draft.lead_session_id,
+      max_parallel:draft.max_parallel && draft.max_parallel>ids.length ? undefined : draft.max_parallel});
   }
 
   function label(s: WorkSession) {
@@ -68,13 +91,25 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
 
   function scope(s: WorkSession, full = false) {
     const path = s.scope_root || s.scope_id;
-    const location = full ? path : path?.split(/[\\/]/).filter(Boolean).pop() || path;
+    const leaf = path?.split(/[\\/]/).filter(Boolean).pop() || path;
+    const abbreviated = full && path && path.length > 32 && leaf !== path;
+    const location = full && !abbreviated ? path : leaf;
     const provider = s.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : s.provider === 'CODEX' ? 'Codex' : s.provider;
-    return <small title={path}>{provider} · {access(s)}
+    return <><small title={path}>{provider} · {access(s)}
       {s.dispatch_readiness?.state === 'CAN_START' && (s.dispatch_readiness.source_kind === 'WSL' ?
         (zh ? ' · 按需启动 WSL' : ' · Starts WSL on demand') : (zh ? ' · 按需启动' : ' · On demand'))}
-      {location && <> · <bdi>{location}</bdi></>}</small>;
+      {location && <> · <bdi>{abbreviated && '…/'}{location}</bdi></>}</small>
+      {abbreviated && <details className="team-scope">
+        <summary>{zh ? '完整目录' : 'Full path'}</summary><bdi>{path}</bdi>
+      </details>}</>;
   }
+
+  const unavailable = previous?.session_ids.flatMap(id=>{
+    const session = candidates.find(s=>s.id===id);
+    const saved = previous.members?.find(m=>m.session_id===id);
+    return session && eligible(session) && (!saved || saved.provider===session.provider && saved.read_only===session.read_only)
+      ? [] : [session ? label(session) : saved?.name || id.slice(0,8)];
+  }) || [];
 
   const leader = selected.find(s=>s.id===lead);
   const preview = expanded && <TeamPreview lead={leader && label(leader)}
@@ -93,6 +128,28 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
           <span>{s.id === lead ? (zh ? '带队与复核' : 'Lead & review') : (zh ? '执行' : 'Execute')}</span>
           {scope(s,true)}</li>)}
     </ul>
+    <section className="team-contract" aria-label={zh ? '文件检查' : 'File checks'}>
+      <strong>{zh ? '文件检查' : 'File checks'}</strong>
+      {review.failed ? <div role="alert">
+        {zh ? '暂时无法识别要交付的文件。请重试，或返回手动添加。' : 'Could not detect deliverables. Retry or edit the checks manually.'}
+        <button type="button" disabled={disabled || !current} onClick={()=>void prepare()}>{zh?'重新识别':'Retry detection'}</button>
+      </div> : review.files===undefined ? <p role="status">{zh?'正在识别文件名…':'Checking for file names…'}</p> : <>
+        {review.files.length ? <>
+          <p>{zh ? '只认可本次新建或修改的非空文件。' : 'Only new or changed non-empty files count.'}</p>
+          <ul>{review.files.map((f,index)=><li key={index}>
+            <bdi>{f.path}</bdi>
+            <small>{f.session_id ? writers.find(w=>w.id===f.session_id)?.name : (zh?'任意已选的可写目录':'Any selected writable folder')}</small>
+            {f.contains && <small>{zh?'正文包含':'Contains'} “{f.contains}”</small>}
+          </li>)}</ul>
+        </> : <p>{zh?'本次只由带队人复核，未指定文件检查。':'Lead review only. No file checks specified.'}</p>}
+        {filesError && <p role="alert">{filesError}</p>}
+        <button type="button" disabled={disabled} onClick={()=>edit({files:review.files?.length ? review.files : [{path:''}]})}>
+          {zh ? '调整文件检查' : 'Edit file checks'}
+        </button>
+      </>}
+    </section>
+    <small>{zh ? '总运行上限 '+runs+' 次 · 最多同时执行 '+parallel+' 项' :
+      runs+' total runs · up to '+parallel+' at a time'}</small>
     <p>{zh ? '只按需唤醒以上成员。团队内传递前序结果，带队人分配任务并复核，最多执行 ' + draft.max_rounds + ' 轮。' :
       'Only these members can be started on demand. They exchange prior results. The lead assigns and reviews up to ' + draft.max_rounds + ' rounds.'}</p>
     <small>{sharing === true ? (zh ? '已开启工作资料共享，将额外检索相关资料与进度。' : 'Work sharing adds relevant references and progress.') :
@@ -101,8 +158,8 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
     {!current && <p role="alert">{zh ? '授权条件已变化，请返回核对选人和要求。' : 'The work or team changed. Check your selections again.'}</p>}
     <div className="team-actions">
       <button type="button" disabled={disabled} onClick={() => setReview(null)}>{zh ? '返回调整' : 'Edit team'}</button>
-      <button type="button" className="desk-send" disabled={disabled || !current}
-        onClick={() => onStart({...draft, goal:draft.goal.trim(), criteria})}>
+      <button type="button" className="desk-send" disabled={disabled || !current || !review.files || !!filesError}
+        onClick={() => onStart({...draft, goal:draft.goal.trim(), criteria, files:review.files})}>
         {zh ? '授权并开始协作' : 'Authorize and start'}</button>
     </div>
   </div>;
@@ -122,6 +179,14 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
         {zh ? '采用要求' : 'Use requirement'} v{version}</button></p>}
     <fieldset className="team-members">
       <legend>{zh ? '本次成员' : 'Team members'} <small>{zh ? '已选 ' : 'Selected '}{selected.length} / 8</small></legend>
+      {previous && !draft.session_ids.length && <div className="team-reuse">
+        <button type="button" disabled={disabled || !ready || unavailable.length>0}
+          onClick={()=>edit({session_ids:[...previous.session_ids],lead_session_id:previous.lead_session_id})}>
+          {zh?'沿用上次成员':'Use previous members'}
+        </button>
+        <small>{unavailable.length ? (zh?'不可用或权限有变，请手动选人。':'Unavailable or access changed. Choose members manually. ')+unavailable.join(zh?'、':', ') :
+          (zh?'仅填入成员和带队人，需重新授权。':'Fills in members and lead only. Review and authorize again.')}</small>
+      </div>}
       {candidates.map(s => {
         const checked = draft.session_ids.includes(s.id);
         const available = eligible(s);
@@ -134,7 +199,7 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
         </label>;
       })}
       {missing && <p role="alert">{zh ? '已选会话发生变化。' : 'A selected session changed.'}
-        <button type="button" disabled={disabled} onClick={() => edit({session_ids:[],lead_session_id:null})}>
+        <button type="button" disabled={disabled} onClick={() => edit({session_ids:[],lead_session_id:null,max_parallel:undefined})}>
           {zh ? '重新选人' : 'Clear selections'}</button></p>}
 
       {selected.length < 2 && <small>{zh ? '选择至少两名成员。可以使用同一工具的独立会话。' :
@@ -163,7 +228,8 @@ export default function TeamBrief({ workId, version, revision, sharing, sessions
       'Run once. Further work after a failed review needs your authorization.') :
       (zh ? '每轮由带队人复核。需要返工时自动交回，达到上限后暂停。' :
         'The lead reviews each round and sends work back as needed. The team pauses at the limit.')}</small>
-    <button type="button" className="desk-send" disabled={disabled || !valid}
-      onClick={() => setReview(signature)}>{zh ? '核对团队与权限' : 'Review team and permissions'}</button>
+    <TeamRequirements draft={draft} writers={writers} disabled={disabled} change={edit}/>
+    <button type="button" className="desk-send" disabled={disabled || !valid || !!filesError}
+      onClick={() => void prepare()}>{zh ? '核对团队与权限' : 'Review team and permissions'}</button>
   </div>;
 }

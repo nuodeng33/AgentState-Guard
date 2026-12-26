@@ -1,4 +1,7 @@
 import { useId, type MouseEvent } from 'react';
+import type { ApiClient } from '../api/client';
+import type { InboxEntry } from '../api/workInbox';
+import WorkInbox from './WorkInbox';
 import { useI18n } from '../i18n/I18nProvider';
 import { formatDateTime } from '../i18n/format';
 import { Icon } from './WorkVisuals';
@@ -32,7 +35,10 @@ function mostRecentlyUpdated(items: WorkIndexItem[]): WorkIndexItem | undefined 
   return newest;
 }
 
-export default function WorkOverview({ items, more, onOpen, onCreate, onMore }: {
+export default function WorkOverview({ items, more, onOpen, onCreate, onMore, client, visible=true, onSelect }: {
+  client?: ApiClient;
+  visible?: boolean;
+  onSelect?: (row: InboxEntry) => void;
   items: WorkIndexItem[];
   more: boolean;
   onOpen: (id: string) => void;
@@ -67,6 +73,8 @@ export default function WorkOverview({ items, more, onOpen, onCreate, onMore }: 
       <header className="work-home-heading">
         <h1>{t.title}</h1>
       </header>
+
+      {client && onSelect && items.length>0 && <WorkInbox client={client} visible={visible} onSelect={onSelect}/>}
 
       {!items.length && <section className="work-home-empty">
         <h2>{copy.emptyTitle}</h2>

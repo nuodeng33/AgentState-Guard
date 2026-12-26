@@ -742,6 +742,11 @@ class MigrationEngine:
                                 TEAM_SQL + "\n" + VECTOR_INDEX_SQL,
                                 VECTOR_INDEX_DOWN_SQL + "\n" + TEAM_DOWN_SQL))
 
+        from .team_schema import TEAM_CHECKS_DOWN_SQL, TEAM_CHECKS_SQL
+
+        self.register(Migration(25, "Bounded team execution, handoffs and verified file delivery",
+                                TEAM_CHECKS_SQL, TEAM_CHECKS_DOWN_SQL))
+
     def register(self, migration: Migration) -> None:
         self._migrations[migration.version] = migration
 

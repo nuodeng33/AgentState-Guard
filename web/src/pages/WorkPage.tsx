@@ -6,6 +6,7 @@ import { WorkSidebar, type PageKey } from '../components/AppShell';
 import { useI18n } from '../i18n/I18nProvider';
 import { workspaceCopy } from './workspaceCopy';
 import WorkOverview, { type WorkIndexItem } from './WorkOverview';
+import type { InboxEntry } from '../api/workInbox';
 import { forgetSelectedCard, lastSelectedCard, recordOpenedWork, recordSelectedCard } from './workRecency';
 import WorkSourceReading from './WorkSourceReading';
 import type { WorkArtifactEntry, WorkArtifactRef, WorkContentEntry, WorkReview } from './workContentTypes';
@@ -150,6 +151,9 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const [editor, setEditor] = useState<{ mode: 'work' | 'requirement' | 'task'; taskId?: string } | null>(null);
   const [linksPanel, setLinksPanel] = useState(false);
   const [deliveryOutput, setDeliveryOutput] = useState<WorkRunOutput | null>(null);
+  const [deliveryTarget, setDeliveryTarget] = useState<string | null>(null);
+  const inboxTarget = useRef<InboxEntry | null>(null);
+  const [planOpener, setPlanOpener] = useState<string | null>(null);
   const deliveryOpener = useRef<HTMLElement | null>(null); const deliveryReturnsToSession = useRef(false);
   const sessionMemory = useRef(createWorkSessionMemory());
   const [workActivity,setWorkActivity] = useState<{id:string;items:WorkRunActivity[]} | null>(null);
@@ -175,7 +179,8 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     setRecoveryPanel(false); setDeliveryPanel(false); setSessionPanel(true); setMenuOpen(false);
   }
   function closeSessions() { setSessionPanel(false); setSessionSetup(null); requestAnimationFrame(() => { if (sessionOpener.current?.isConnected) sessionOpener.current.focus(); else menuButton.current?.focus(); }); }
-  function openDelivery(output: WorkRunOutput | null = null) {
+  function openDelivery(output: WorkRunOutput | null = null, submission?: string | null) {
+    setDeliveryTarget(submission ?? null);
     deliveryOpener.current = output ? document.activeElement as HTMLElement | null : menuButton.current;
     deliveryReturnsToSession.current = Boolean(output && sessionPanel);
     setDeliveryOutput(output); setRecoveryPanel(false); setDeliveryPanel(true); setSessionPanel(false); setMenuOpen(false);
@@ -294,7 +299,9 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     if (!Array.isArray(result.items)) throw new Error('WORK_LIST_INVALID');
     setItems(old => append ? [...old, ...result.items] : result.items); setMore(result.items.length === 50);
   }
-  async function openWork(id: string) {
+  async function openWork(id: string, target?: InboxEntry) {
+    inboxTarget.current = target ?? null;
+    setPlanOpener(null); setTeamOpener(null);
     setLocatedId(null);
     cardToLocate.current = null; surfaceOpener.current = null; surfaceReturn.current = false; comparisonReturn.current = null;
     fitOnBoardOpen.current = false;
@@ -592,6 +599,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     finally { setBusy(false); }
   }
   function back() {
+    inboxTarget.current = null;
     const session = workRef.current && sessions.current.get(workRef.current.id);
     if (session) void saveView(session);
     ++loadSequence.current;
@@ -684,6 +692,33 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     }
     setHover(null);
   }
+  // Only consume the selected action after its Work is current. Run and
+  // delivery controls must remain usable even when a layout read failed.
+  useEffect(() => {
+    const row = inboxTarget.current;
+    if (!row || !work || loading || !visible || row.work_id !== work.id) return;
+    if (row.target === 'RUN' && row.run_id && row.session_id) {
+      openSessions({sessionId: row.session_id, runId: row.run_id});
+    } else if (row.target === 'DELIVERY') {
+      openDelivery(null, row.submission_id);
+    } else if (row.target !== 'WORK') {
+      if (!layoutReady && status !== 'unavailable') return;
+      if (row.target === 'ARTIFACT') {
+        if (layoutReady && row.artifact_id && row.version &&
+            work.artifacts.some(item => item.id===row.artifact_id && item.version===row.version)) {
+          showOnBoard({ kind:'artifact', ref_id:row.artifact_id, version:row.version },true,'desk');
+        } else if (layoutReady) {
+          setError(locale==='zh-CN' ? '该版本无法打开，请核对当前成果。' : 'That version is unavailable. Check the current work.');
+        }
+      } else {
+        if (!inSpace) returnToSpace();
+        if (row.target==='TEAM') setTeamOpener({workId: work.id, nonce:1});
+        else setPlanOpener(work.id);
+      }
+    }
+    inboxTarget.current = null;
+  }, [work?.id, loading, layoutReady, status, visible]);
+
   async function refreshDeliveryWork(id: string) {
     const sequence = loadSequence.current;
     try {
@@ -925,6 +960,11 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       onClick={() => setSidebarHidden(value => !value)}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65">
         <rect x="2.75" y="4" width="18.5" height="16" rx="3"/><path d="M9 4v16M5.5 8h1m-1 3h1"/></svg></button>
     <WorkMenuBar onNewWork={() => openForm('work')} disabled={layoutLocked}
+      onDesktopReady={() => {
+        if (!work && !loading && error) void list().then(() => {
+          if (!workRef.current) setError('');
+        }).catch(() => {});
+      }}
       onSave={work && layoutReady && status !== 'conflict' && status !== 'saving' ? () => void saveView() : undefined}
       onAllWork={work ? back : undefined}
       onNewTask={work ? () => openForm('task') : undefined} onNewArtifact={work ? () => openForm('artifact') : undefined}
@@ -946,6 +986,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     {error && <div role="alert" className="work-error">{error} <button onClick={() => { if (work) void client.get<Work>(`/api/v1/works/${work.id}`).then(w => { workRef.current = w; setWork(w); setError(''); }).catch(() => setError(t.failed)); else void list().then(() => setError('')).catch(() => setError(t.failed)); }}>{t.reload}</button>{work && !layoutReady && status === 'unavailable' && <button onClick={() => void openWork(work.id)}>{locale === 'zh-CN' ? '重新读取现场' : 'Reload workspace'}</button>}</div>}
     {loading ? <div className="work-loading-state" role="status"><span className="work-loading-spinner" aria-hidden="true" /><p>{t.load}</p></div> : !work ? <>
       <WorkOverview items={items} more={more} onOpen={id => void openWork(id)} onCreate={opener => openForm('work', opener)}
+        client={client} visible={visible && !form} onSelect={item => void openWork(item.work_id, item)}
         onMore={() => void list(true).catch(() => setError(t.failed))} />
     </> : <>
       <header className={`work-toolbar${inSpace ? ' is-desk-toolbar' : ''}`}><button className="work-back" onClick={back}><Icon name="back" />{t.back}</button><div className="work-heading"><span>{currentSurface}</span>{!inSpace && <h1 title={work.title}>{work.title}</h1>}</div>
@@ -985,6 +1026,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
           }}
           collaboration={<WorkDispatch client={client} workId={work.id} revision={work.revision} version={work.requirement_version}
             requirement={work.requirement} teamOpener={teamOpener?.workId === work.id ? teamOpener.nonce : undefined}
+            revealPlan={planOpener===work.id}
             onTeamChange={(workId,team)=>{if (workId===workRef.current?.id)setCurrentTeam({workId,team});}}
             onOpenArtifact={(id,version) => showOnBoard({kind:'artifact',ref_id:id,version},true,'desk','artifact:'+id+':'+version)}
             onNewTask={() => openForm('task')} onParticipants={recordParticipants}
@@ -1132,7 +1174,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       onObserved={openAgents} setup={sessionSetup?.workId===work.id ? sessionSetup : null} protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} key={`sessions:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} artifacts={work.artifacts} target={executionTarget} tasks={work.tasks} visible={sessionPanel && !deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeSessions} onOpenRequirement={compareRequirement} onDelivery={openDelivery} onRevision={revision => {
       const current = workRef.current; if (current?.id === work.id) { const next = { ...current, revision }; workRef.current = next; setWork(next); }
     }} />}
-    {work && <WorkDelivery key={`delivery:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} owner={work.owner} artifacts={work.artifacts} output={deliveryOutput} visible={deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeDelivery} onOpenRequirement={compareRequirement} onChanged={() => refreshDeliveryWork(work.id)} onShowReview={openDeliveryReview} onShowArtifact={(id, version) => {
+    {work && <WorkDelivery key={`delivery:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} owner={work.owner} artifacts={work.artifacts} output={deliveryOutput} initialSubmission={deliveryTarget} visible={deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeDelivery} onOpenRequirement={compareRequirement} onChanged={() => refreshDeliveryWork(work.id)} onShowReview={openDeliveryReview} onShowArtifact={(id, version) => {
       if (workRef.current?.id !== work.id) return;
       compareOnBoard('artifact', id, version);
     }} onRevision={revision => {

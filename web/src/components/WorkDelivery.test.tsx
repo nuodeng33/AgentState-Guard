@@ -54,6 +54,27 @@ async function openRecord(name = /Author.*Requirement v3/) {
 afterEach(() => { cleanup(); history.replaceState(null, '', '/'); });
 
 describe('local Work delivery', () => {
+  it('opens the requested submission from activity, including records beyond the first page', async () => {
+    const {props,get,post}=fixture();
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.includes('/submissions?'))return path.endsWith('offset=0') ?
+        {items:[submission('first')],has_more:true}:{items:[submission('chosen')],has_more:false};
+      return original(path);
+    });
+    render(<WorkDelivery {...props} output={null} initialSubmission="chosen"/>);
+    const detail=await screen.findByRole('region',{name:'Submission detail'});
+    expect(detail.textContent).toContain('Submission · chosen');
+    expect(document.activeElement).toBe(detail);
+    expect(post).not.toHaveBeenCalled();
+  });
+  it('never substitutes a different submission when an activity link is stale',async()=>{
+    const {props,post}=fixture();
+    render(<WorkDelivery {...props} output={null} initialSubmission="missing"/>);
+    await screen.findByText(/selected submission is unavailable/);
+    expect(screen.queryByRole('region',{name:'Submission detail'})).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
   it('offers linked directory versions without requiring a managed session or run', async () => {
     const { props, get, post } = fixture([]); render(<WorkDelivery {...props} output={null} artifacts={[]} />);
     await screen.findByRole('option', { name: '/real/work' });

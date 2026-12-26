@@ -22,6 +22,19 @@ class CreateSession(Command):
     nickname: str = Field(default='', max_length=120)
 
 
+class TeamFile(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    path: str = Field(min_length=1, max_length=240)
+    session_id: UUID | None = None
+    contains: str | None = Field(default=None, min_length=1, max_length=256, pattern=r'\S')
+
+
+class TeamFilesPreview(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    goal: str = Field(max_length=4000)
+    criteria: str = Field(max_length=2000)
+
+
 class StartTeam(Command):
     expected_revision: int = Field(strict=True, ge=1)
     requirement_version: int = Field(strict=True, ge=1)
@@ -30,6 +43,9 @@ class StartTeam(Command):
     session_ids: list[UUID] = Field(min_length=2, max_length=8)
     lead_session_id: UUID | None = None
     max_rounds: int = Field(default=3, strict=True, ge=1, le=8)
+    max_runs: int | None = Field(default=None, strict=True, ge=3, le=96)
+    max_parallel: int | None = Field(default=None, strict=True, ge=1, le=8)
+    files: list[TeamFile] | None = Field(default=None, max_length=12)
     consent: bool = Field(strict=True)
 
     @field_validator('consent')

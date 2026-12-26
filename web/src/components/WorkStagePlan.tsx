@@ -11,6 +11,7 @@ type Plan = {id:string; work_id?:string; state:string; revision:number; requirem
 type Snapshot = {plan:Plan|null; work_revision:number};
 type Intent = {path:string; body:{request_id:string;expected_revision:number;requirement_version?:number;consent?:true;steps?:Choice[]}};
 type Props = {
+  reveal?: boolean;
   client:ApiClient; workId:string; version:number; revision:number; visible:boolean; sharing:boolean|null; tasks:StageTask[];
   sessions:WorkSession[]; sessionLabel:(s:WorkSession)=>string; activity:WorkRunActivity[];
   onRevision:(revision:number)=>void; onOpenRun:(target:ExecutionTarget)=>void; onNewTask?:()=>void; onAddAgent?:(taskId:string)=>void;
@@ -18,11 +19,21 @@ type Props = {
 const isActive = (plan:Plan|null) => plan?.state==='ACTIVE' || plan?.state==='HELD' || plan?.state==='PAUSED';
 
 export default function WorkStagePlan({client,workId,version,revision,visible,sharing,tasks,sessions,
-  sessionLabel,activity,onRevision,onOpenRun,onNewTask,onAddAgent}:Props) {
+  sessionLabel,activity,onRevision,onOpenRun,onNewTask,onAddAgent,reveal}:Props) {
   const zh=useI18n().locale==='zh-CN';
   const l=(en:string,cn:string)=>zh?cn:en;
   const endpoint=executionBase(workId)+'/stage-plan';
   const [expanded,setExpanded]=useState(false);
+  const toggle=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{
+    if (!reveal) return;
+    setExpanded(true);
+    const frame=requestAnimationFrame(()=>{
+      toggle.current?.focus({preventScroll:true});
+      toggle.current?.scrollIntoView?.({block:'start'});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[reveal]);
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
   const [unreadable,setUnreadable]=useState(false);
   const [refresh,setRefresh]=useState(0);
@@ -118,7 +129,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
   const showPlan=plan && (active || !editingNew);
   if (snapshot?.plan?.mode==='TEAM' && isActive(snapshot.plan)) return null;
   return <section className="stage-plan" aria-label={l('Automatic dispatch plan','自动派工计划')}>
-    <button type="button" className="stage-plan-toggle" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
+    <button type="button" ref={toggle} className="stage-plan-toggle" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
       <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="2.5" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="14" width="6" height="6" rx="1.5"/><path d="M6 10v4a3 3 0 0 0 3 3h6"/></svg>
       <strong>{l('Automatic dispatch plan','自动派工计划')}</strong>{plan && <small>{modes[plan.state] || plan.state} · {plan.steps.filter(s=>s.state==='COMPLETED').length}/{plan.steps.length}</small>}
       <span aria-hidden="true">{expanded?'⌃':'⌄'}</span></button>

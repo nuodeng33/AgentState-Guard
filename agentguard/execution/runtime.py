@@ -19,6 +19,8 @@ from .service import ACTIVE, TERMINAL, ExecutionService, digest, encoded, now
 
 
 class ExecutionRuntime:
+    channel_limit = 8
+
     def __init__(self, db_path, domains, catalog_context, protection, *, provider_factory=None):
         self.db_path, self.domains, self.catalog_context = Path(db_path), domains, catalog_context
         self.protection = protection
@@ -30,7 +32,7 @@ class ExecutionRuntime:
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='asg-execution')
         # ACP session/prompt can block until completion. Leave control workers
         # available for cancellations, approvals, and other participants.
-        self.turn_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix='asg-turn')
+        self.turn_pool = ThreadPoolExecutor(max_workers=self.channel_limit, thread_name_prefix='asg-turn')
         self.jobs = set()
         self.last_error = None
         self.accepting = False
@@ -129,12 +131,25 @@ class ExecutionRuntime:
         return (getattr(self.protection, 'background_discovery', False)
                 and not self.protection.initial_discovery_complete.is_set())
 
+    def _team_at_capacity(self):
+        """Wait for a resumable team channel. Never preempt a manual connection."""
+        return len(self.channels) >= self.channel_limit and any(
+            c.get('team_owner') and c.get('resumable') for c in self.channels.values()
+        )
+
     def _tick(self):
+        with self.lock:
+            saturated = self._team_at_capacity()
+        demand = False
         with self.journal() as service:
-            for session_id, in service.conn.execute("""SELECT id FROM work_sessions s WHERE state='CONNECTING'
+            for session_id, reason in service.conn.execute("""SELECT id,reason_code FROM work_sessions s WHERE state='CONNECTING'
                 AND (reason_code<>'TEAM_WAKE_REQUESTED' OR NOT EXISTS (
                     SELECT 1 FROM work_team_members m JOIN work_stage_plans p ON m.plan_id=p.id
-                    WHERE m.session_id=s.id AND p.state='HELD')) ORDER BY created_at LIMIT 8""").fetchall():
+                    WHERE m.session_id=s.id AND p.state='HELD'))
+                ORDER BY reason_code='TEAM_WAKE_REQUESTED',updated_at,id LIMIT 8""").fetchall():
+                if saturated and reason == 'TEAM_WAKE_REQUESTED':
+                    demand = True
+                    continue
                 self._submit('session:' + session_id, self._connect, session_id)
             for run_id, session_id, state in service.conn.execute("""SELECT r.id,r.session_id,r.state FROM work_runs r
                 WHERE r.state='CANCELLING' OR (r.state='QUEUED' AND NOT EXISTS (
@@ -167,7 +182,7 @@ class ExecutionRuntime:
                 self._submit('stage:'+plan_id+':'+task_id,self._advance_stage,work_id,plan_id,task_id)
         if current - self.last_check >= 2:
             self.last_check = current
-            self._check_channels()
+            self._check_channels(demand=demand)
         if current - self.last_collect >= 300:
             self.last_collect = current
             with self.journal() as service, service.db.transaction():
@@ -264,17 +279,22 @@ class ExecutionRuntime:
                 if team_owner and service.team_wake_owner(session) != team_owner:
                     return
                 with self.lock:
-                    if len(self.channels) >= 8:
+                    if team_owner and self._team_at_capacity():
+                        # A parallel launch took this slot while we checked identity.
+                        return
+                    if len(self.channels) >= self.channel_limit:
                         raise WorkError('EXECUTION_CONNECTION_LIMIT', 503)
                     generation = str(uuid4())
                     channel = {'session_id': session_id, 'generation': generation, 'run_id': None,
                                'text': [], 'text_bytes': 0, 'text_item': None, 'text_at': None,
                                'provider': None, 'session': session, 'pending_terminal': [], 'cancel_sent': False,
-                               'output_items': set(), 'team_owner':team_owner}
+                               'output_items': set(), 'team_owner':team_owner, 'resumable': session['provider']=='CODEX'}
                     self.channels[session_id] = channel
                 provider = self._build_provider(session, lambda raw: self._message(session_id, generation, raw))
                 channel['provider'] = provider
                 capabilities = provider.initialize()
+                if capabilities.get('resume') is True:
+                    channel['resumable'] = True
                 if team_owner and service.team_wake_owner(session) != team_owner:
                     # Initialization can take seconds. A paused team keeps its original wake reservation.
                     self._close_channel(channel)
@@ -389,7 +409,8 @@ class ExecutionRuntime:
                             service.work.require_stage_active(conn, row['work_id'], snapshot['task']['id'])
                         service.check_planned_send(row['work_id'],run_id)
                         service.verify_shared_context(row['work_id'], snapshot.get('shared_context'))
-                        service.append(conn, run_id, 'DISPATCH_INTENT', {'generation': channel['generation']})
+                        from .recovery import dispatch_receipt
+                        service.append(conn, run_id, 'DISPATCH_INTENT', dispatch_receipt(channel))
                         conn.execute("UPDATE work_runs SET state='DISPATCHING',dispatch_state='SENDING',reason_code='RUN_DISPATCHING',revision=revision+1 WHERE id=?", (run_id,))
                     channel['run_id'] = run_id
                     channel['streaming'] = None
@@ -715,7 +736,7 @@ class ExecutionRuntime:
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             self._fail_run(run_id, 'UNCERTAIN', 'RUN_RESPONSE_UNCONFIRMED')
 
-    def _check_channels(self):
+    def _check_channels(self, *, demand=False):
         with self.lock:
             channels = list(self.channels.values())
         for channel in channels:
@@ -724,9 +745,11 @@ class ExecutionRuntime:
             owner = channel.get('team_owner')
             if owner and not channel.get('run_id') and channel.get('native_session_id'):
                 with self.journal() as service:
-                    released = service.release_team_session(channel['session_id'],channel['generation'],owner)
+                    released = service.release_team_session(channel['session_id'],channel['generation'],owner,
+                        resumable=channel.get('resumable',False),demand=demand)
                 if released:
                     self._close_channel(channel)
+                    demand = False
                     continue
             try:
                 identity = json.loads(channel['session']['identity_json'])

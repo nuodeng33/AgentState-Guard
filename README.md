@@ -2,6 +2,14 @@
 
 Local-first environment state guard for AI development environments.
 
+## 2026-12-26 · 后台协作与文件验收
+
+在「我的工作」查看谁在执行、哪一步需要你处理、哪些成果可以验收。选择一行直接打开相应的运行或交付。Windows 版有工作时可以关窗收至托盘，再次打开 ASG 回到工作台。
+
+在「派工 → 自主协作」选本次成员，核对可写目录、交付文件、并行上限和总运行次数。文件缺失、没有实际改动、正文不符或交接仍有未解决项时，即使带队人给出通过，团队也要在授权范围内返工。点击「查看文件」可核对当时保存的文本或静态网页。
+
+[看工作首页](docs/verification/work-inbox.png) · [看并行与文件核验](docs/verification/team-file-checks.png) · [操作与恢复说明](docs/WORK_TEAMS.md) · [实施计划](docs/WORK_AUTONOMY_PLAN_20261226.md)
+
 ## 2026-12-26 · 自主协作开发预览
 
 [下载 Windows x64 安装包](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548/artifacts/17900175072) · [构建和安装检查](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548) · [实机验收记录](docs/verification/WORK_TEAMS_20261226.json)

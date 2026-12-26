@@ -41,7 +41,11 @@ Codex 使用所选目录的 `read-only` 或 `workspace-write` 沙箱，网络关
 | `GET/POST /context-sharing`、`POST /context-preview` | 设置当前 Work 的资料共享，预览派发时可使用的版本化资料与进度 |
 | `POST /division-preview` | 使用已配置的协调 AI 生成可编辑分工，确认派发后才会启动运行 |
 | `GET/POST /stage-plan` | 查看该 Work 的最近计划，或明确授权固定的阶段、会话与指令。要求版本、任务依赖、目录身份、权限和资料授权在派发前复核 |
-| `GET/POST /team` | 读取最近一次团队进度，或按要求版本、目标、验收条件、名单、带队人和轮次上限授权团队。会话可用 `defer_start` 按需接入 |
+| `GET /api/v1/works/inbox` | 跨工作入口，支持 `category=ATTENTION/RUNNING/REVIEW`、`limit` 和 `offset`。返回各类条目数、页面和后台工作数。无需给出工作 ID |
+| `POST /team-files-preview` | 从 `goal` 和 `criteria` 提取可编辑的相对路径建议。不会写入目录或唤醒会话 |
+| `GET/POST /team` | 授权时可传 `max_runs`、`max_parallel` 与 `files`。每个检查项有 `path` 及可选 `session_id`、`contains`。省略清单会按要求推断，显式空数组只做文本复核。读取时返回 `verification`、`runs_used`、`open_issues` 和步骤交接记录 |
+| `GET /team/{id}/file` | 提供已核验的 `path`、`version_id` 和 `run_id`，只读取匹配的保护版本。返回禁用缓存的文件信息及可预览的正文 |
+| `GET/POST /runs/{id}/recovery` | 先检查不确定运行的传输和目录状态，再凭 `expected_revision`、`inspection_digest`、`request_id` 与显式确认执行 `disconnect` 或 `release`。需要外部核实时还要确认 `external_verified`。原执行记为中断 |
 | `POST /team/{id}/pause`、`/resume`、`/stop` | 使用团队版本控制后续派工。达到轮次上限后，恢复操作表示再授权一轮，累计最多 8 轮 |
 | `POST /stage-plan/{id}/revoke` | 撤销尚未发送的派工，已发送的运行保留真实进展和历史 |
 | `POST /tasks/{id}/complete` | 记录人工完成阶段的决定与当时的任务。已授权自动计划的阶段按其确切运行和目录结果封存 |

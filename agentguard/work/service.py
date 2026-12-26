@@ -45,6 +45,10 @@ class WorkService:
             for key in ("defer_start", "nickname"):
                 if not payload.get(key):
                     payload.pop(key, None)
+        if operation == "team-start":
+            for key in ("files", "max_runs", "max_parallel"):
+                if payload.get(key) is None:
+                    payload.pop(key, None)
         if any(
             contains_sensitive_data(value)
             for value in payload.values()
@@ -500,6 +504,12 @@ class WorkService:
                 raise WorkError('WORK_STAGE_RUN_ACTIVE')
             return self.complete_stage(conn, work_id, task_id, timestamp, run_id=None)
         return self._command('stage-complete', [work_id, task_id], command, apply)
+
+    def inbox(self, limit=50, offset=0, category=None):
+        from .inbox import inbox
+
+        with self.db.transaction(immediate=False) as conn:
+            return inbox(conn, limit, offset, category)
 
     def list(self, limit=50, offset=0, *, q: str | None = None):
         term = (q or "").strip().casefold()

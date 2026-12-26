@@ -55,6 +55,14 @@ def work_router(db_path: Path, agent_enricher=None, agent_reader=None) -> APIRou
         result = invoke("list", limit, offset, q=q)
         return result if isinstance(result, JSONResponse) else {"items": result}
 
+    @router.get("/inbox")
+    def work_inbox(
+        limit: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0),
+        category: Literal["ATTENTION", "RUNNING", "REVIEW"] | None = None,
+    ):
+        return invoke("inbox", limit, offset, category)
+
     @router.get("/{work_id}")
     def get(work_id: UUID):
         return invoke("get", str(work_id))

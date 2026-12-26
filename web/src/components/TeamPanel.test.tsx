@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ApiClient } from '../api/client';
 import {readSharedContext} from '../api/execution';
-import { type WorkTeam } from '../api/team';
+import { readTeamSnapshot, type WorkTeam } from '../api/team';
+import { fileIssue } from './TeamRequirements';
 import { I18nProvider } from '../i18n/I18nProvider';
 import WorkDispatch, { DispatchDrafts } from './WorkDispatch';
 import WorkSharedContext from './WorkSharedContext';
@@ -44,11 +45,14 @@ function fixture(initial:WorkTeam|null=null){
     if(path.endsWith('/stop'))current={...team,state:'STOPPED',revision:5};
     return {team:current,work_revision:7};
   });
-  const props={client:{get,post} as unknown as ApiClient,workId:'work',version:4,revision:7,
+  const detect=vi.fn(async (_path:string,_body:unknown)=>({files:[] as {path:string}[]}));
+  const client={get,post:(path:string,body:unknown)=>
+    path.endsWith('/team-files-preview') ? detect(path,body) : post(path,body)} as unknown as ApiClient;
+  const props={client,workId:'work',version:4,revision:7,
     requirement:'Update captions',drafts:new DispatchDrafts(),tasks:[],artifacts:[],visible:true,
     onCreate:vi.fn(),onOpenRun:vi.fn(),onAgents:vi.fn(),onManageSessions:vi.fn(),onRevision:vi.fn(),
     onOpenArtifact:vi.fn(),activity:[] as WorkRunActivity[]};
-  return {post,get,props};
+  return {post,get,props,detect};
 }
 
 function click(name:string|RegExp) { fireEvent.click(screen.getByRole('button',{name})); }
@@ -81,6 +85,7 @@ describe('Work team authorization',()=>{
     click(zh?'核对团队与权限':'Review team and permissions');
     expect(screen.getByText(zh?'默认验收标准':'Default acceptance criteria')).toBeTruthy();
     expect(screen.getByText(criteria.placeholder)).toBeTruthy();
+    await screen.findByText(zh?/本次只由带队人复核/:/Lead review only/);
     expect(post).not.toHaveBeenCalled();
     click(zh?'授权并开始协作':'Authorize and start');
     await screen.findByRole('button',{name:zh?'暂停后续派工':'Pause dispatch'});
@@ -136,13 +141,14 @@ describe('Work team authorization',()=>{
     fireEvent.change(screen.getByRole('combobox',{name:'Round limit'}),{target:{value:'4'}});
     fireEvent.click(preview);
     expect(screen.getByText(/Handoffs use this team/)).toBeTruthy();
+    await screen.findByText(/Lead review only/);
     expect(post).not.toHaveBeenCalled();
     click('Authorize and start');
     await screen.findByRole('button',{name:'Pause dispatch'});
     expect(post).toHaveBeenCalledOnce();
     expect(post).toHaveBeenCalledWith('/api/v1/works/work/team',{
       request_id:expect.any(String),expected_revision:7,requirement_version:4,goal:'Update captions',
-      criteria:'Check timings',session_ids:['writer','reviewer'],lead_session_id:'writer',max_rounds:4,consent:true,
+      criteria:'Check timings',session_ids:['writer','reviewer'],lead_session_id:'writer',max_rounds:4,files:[],consent:true,
     });
   });
 
@@ -161,12 +167,123 @@ describe('Work team authorization',()=>{
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('shows detected files, then binds the edited checks and limits to the single reviewed dispatch',async()=>{
+    const {props,post,detect}=fixture();
+    detect.mockResolvedValueOnce({files:[{path:'index.html'},{path:'extra.txt'}]});
+    render(<WorkDispatch {...props}/>);
+    await fill();
+    fireEvent.change(screen.getByLabelText('Total run limit'),{target:{value:'8'}});
+    fireEvent.change(screen.getByLabelText('Parallel limit'),{target:{value:'1'}});
+    click('Review team and permissions');
+    await screen.findByText('extra.txt');
+    expect(detect).toHaveBeenCalledWith('/api/v1/works/work/team-files-preview',
+      {goal:'Update captions',criteria:'Check timings'});
+    expect(post).not.toHaveBeenCalled();
+    click('Edit file checks');
+    click('Remove file 2');
+    const writers=screen.getByLabelText('Check in');
+    expect(within(writers).queryByRole('option',{name:'Review'})).toBeNull();
+    fireEvent.change(writers,{target:{value:'writer'}});
+    fireEvent.change(screen.getByLabelText('Required text (optional)'),{target:{value:'End titles'}});
+    click('Review team and permissions');
+    expect(screen.getByText('8 total runs · up to 1 at a time')).toBeTruthy();
+    expect(screen.getByText(/Contains .*End titles/)).toBeTruthy();
+    expect(screen.queryByText('extra.txt')).toBeNull();
+    click('Authorize and start');
+    await screen.findByRole('button',{name:'Pause dispatch'});
+    expect(post).toHaveBeenCalledOnce();
+    expect(detect).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({max_runs:8,max_parallel:1,
+      files:[{path:'index.html',session_id:'writer',contains:'End titles'}]}));
+  });
+
+  it('does not silently authorize text-only work on detection failure or when the wrong writer is selected',async()=>{
+    const {props,post,detect}=fixture();
+    detect.mockRejectedValueOnce(Error('No response')).mockResolvedValueOnce({files:[{path:'summary.md'}]});
+    render(<WorkDispatch {...props}/>);
+    await fill();
+    click('Review team and permissions');
+    await screen.findByText(/Could not detect deliverables/);
+    expect((screen.getByRole('button',{name:'Authorize and start'}) as HTMLButtonElement).disabled).toBe(true);
+    click('Retry detection');
+    await screen.findByText('summary.md');
+    click('Edit file checks');
+    fireEvent.change(screen.getByLabelText('Check in'),{target:{value:'writer'}});
+    fireEvent.click(screen.getByRole('checkbox',{name:'Other'}));
+    fireEvent.click(screen.getByRole('checkbox',{name:'Editor'}));
+    expect(screen.getByText('Select a current writer for each file.')).toBeTruthy();
+    expect((screen.getByRole('button',{name:'Review team and permissions'}) as HTMLButtonElement).disabled).toBe(true);
+    click('Remove file 1');
+    click('Review team and permissions');
+    await screen.findByText(/Lead review only/);
+    expect(post).not.toHaveBeenCalled();
+    click('Authorize and start');
+    await screen.findByRole('button',{name:'Pause dispatch'});
+    expect(post.mock.calls[0][1]).toEqual(expect.objectContaining({files:[]}));
+    expect(detect).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects ambiguous, absolute and escaping paths without preventing relative subfolders',()=>{
+    const writers=[{id:'writer',name:'Editor'}];
+    expect(fileIssue([{path:'reports/提案.md'}],writers,false)).toBe('');
+    for(const path of ['','/private','../secret.txt','reports/../index','docs/.','c:/work','a//b','CON','lpt1.pdf','a*','a\\b']){
+      expect(fileIssue([{path}],writers,false)).toContain('relative file path');
+    }
+    expect(fileIssue([{path:'doc.md'},{path:'DOC.md'}],writers,false)).toContain('duplicate');
+    expect(fileIssue([{path:'doc.md'}],[],false)).toContain('write access');
+  });
+
+  it('reuses only the previous sessions and lead in a new opt-in draft, without the old authority or rules',async()=>{
+    const {props,post,detect}=fixture({...team,state:'COMPLETED',phase:'FINISHED',lead_session_id:'writer',
+      criteria:'Previous custom criteria',max_rounds:8,max_runs:6,max_parallel:1,
+      verification:{state:'PASSED',checks:[{path:'old.txt',state:'PASSED',session_id:'writer',
+        contains:null,version_id:'previous',run_id:'prior-run',sha256:'abcdef',bytes:368}]}});
+    render(<WorkDispatch {...props}/>);
+    await screen.findByText('Result saved');
+    click('Autonomous team');
+    click('New team run');
+    const editor=screen.getByRole('checkbox',{name:'Editor'}) as HTMLInputElement;
+    expect(editor.checked).toBe(false);
+    click('Use previous members');
+    expect(editor.checked).toBe(true);
+    expect((screen.getByRole('checkbox',{name:'Review'}) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox',{name:'Other'}) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('Lead') as HTMLSelectElement).value).toBe('writer');
+    expect((screen.getByLabelText('Round limit') as HTMLSelectElement).value).toBe('3');
+    expect((screen.getByLabelText('Acceptance criteria') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('Parallel limit') as HTMLSelectElement).value).toBe('');
+    expect((screen.getByLabelText('Total run limit') as HTMLSelectElement).value).toBe('');
+    expect(detect).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    click('Review team and permissions');
+    await screen.findByText(/No file checks specified/);
+    expect(screen.queryByText('old.txt')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('leaves the selection empty instead of replacing a member who is busy or no longer available',async()=>{
+    const {props,post}=fixture({...team,state:'STOPPED',session_ids:['writer','reviewer','closed']});
+    props.activity=[{id:'occupied',session_id:'writer',state:'RUNNING',provider:'CODEX',
+      task_id:'other',updated_at:'2026-11-01T00:00:00Z',requirement_version:4}];
+    render(<WorkDispatch {...props}/>);
+    await screen.findByText('Stopped');
+    click('Autonomous team');
+    click('New team run');
+    const reuse=await screen.findByRole('button',{name:'Use previous members'}) as HTMLButtonElement;
+    expect(reuse.disabled).toBe(true);
+    expect(screen.getByText(/Choose members manually.*Editor.*closed/)).toBeTruthy();
+    fireEvent.click(reuse);
+    expect(screen.queryAllByRole('checkbox',{checked:true})).toHaveLength(0);
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('keeps the original request across a lost receipt and leaving the workbench',async()=>{
     const {props,post}=fixture();
     post.mockRejectedValueOnce(Error('No response'));
     const ui=render(<WorkDispatch {...props}/>);
     await fill();
     click('Review team and permissions');
+    await screen.findByText(/Lead review only/);
     click('Authorize and start');
     await screen.findByText(/Receipt missing/);
     ui.unmount();
@@ -220,6 +337,58 @@ describe('Work team authorization',()=>{
     fireEvent.click(screen.getByText(/Saved checkpoints/));
     fireEvent.click(within(screen.getByRole('region',{name:'Team progress'})).getByRole('button',{name:/View output/}));
     expect(props.onOpenRun).toHaveBeenCalledWith({sessionId:'writer',runId:'run-x'});
+  });
+
+  it('distinguishes failed checks from saved files and links their original run and handoff',async()=>{
+    const check={path:'index.html',session_id:'writer',contains:'End titles',run_id:'run-x',
+      version_id:'v42',sha256:'abcdef',bytes:248};
+    const {props}=fixture({...team,state:'HELD',reason_code:'TEAM_RUN_LIMIT',runs_used:6,max_runs:6,max_parallel:2,
+      feedback:'文件核验未通过 · notes.md · TEAM_FILE_EMPTY\nPlease finish the notes.',
+      open_issues:[{id:'open',title:'Notes',problem:'Notes still pending'}],
+      verification:{state:'FAILED',checks:[{...check,state:'PASSED'},
+        {...check,path:'notes.md',state:'FAILED',reason_code:'TEAM_FILE_EMPTY',sha256:null,bytes:0}]},
+      steps:[{...assignment,state:'COMPLETED',handoff:{summary:'Timing checked',checks:['4 seconds confirmed'],
+        unresolved:['Notes still pending'],decisions:['Use one line'],files:['index.html'],truncated:false}}]});
+    render(<WorkDispatch {...props}/>);
+    await screen.findByText('1 / 2 passed');
+    expect(screen.getByText('Empty file')).toBeTruthy();
+    expect(screen.getByText(/File check failed · notes.md · Empty file/)).toBeTruthy();
+    expect(screen.getByText('6 / 6')).toBeTruthy();
+    expect(screen.getByText('Up to 2 in parallel')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:/Authorize one more round|Resume from checkpoint/})).toBeNull();
+    expect(screen.getByRole('button',{name:'View checked file index.html'})).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'View checked file notes.md'})).toBeNull();
+    click('Open run for index.html');
+    expect(props.onOpenRun).toHaveBeenCalledWith({sessionId:'writer',runId:'run-x'});
+    fireEvent.click(screen.getByText(/Saved checkpoints/));
+    expect(within(screen.getByRole('region',{name:'Still needs verification'})).getByText('Notes still pending')).toBeTruthy();
+    fireEvent.click(screen.getByText(/Handoff · Issues reported 1/));
+    expect(screen.getByText('4 seconds confirmed')).toBeTruthy();
+    expect(screen.getByText('Use one line')).toBeTruthy();
+  });
+
+  it('keeps past failures in the historical handoff after a later recheck closed them',async()=>{
+    const handoff={summary:'Timing notes',checks:[],decisions:[],files:[],truncated:false};
+    const {props}=fixture({...team,state:'COMPLETED',phase:'FINISHED',round:2,open_issues:[],steps:[
+      {...assignment,round:1,task_id:'original',state:'COMPLETED',handoff:{...handoff,unresolved:['Credits cut off']}},
+      {...assignment,state:'COMPLETED',handoff:{...handoff,unresolved:[],resolutions:[{id:'fix-1',evidence:'Checked final frame'}]}},
+    ]});
+    render(<WorkDispatch {...props}/>);
+    await screen.findByText('Result saved');
+    click('Autonomous team');
+    expect(screen.queryByRole('region',{name:'Still needs verification'})).toBeNull();
+    fireEvent.click(screen.getByText(/Saved checkpoints/));
+    expect(screen.getByText('Credits cut off').closest('details')?.open).toBe(false);
+    fireEvent.click(screen.getByText(/Handoff · Rechecks 1/));
+    expect(screen.getByText('fix-1').textContent).toBe('fix-1');
+    expect(screen.getByText(/Checked final frame/)).toBeTruthy();
+  });
+
+  it('rejects invalid check and handoff records before replacing the last team snapshot',()=>{
+    for(const partial of [{verification:{state:'PASSED',checks:[null]}},
+      {steps:[{...assignment,handoff:{summary:'partial'}}]}, {runs_used:'unknown'}]){
+      expect(()=>readTeamSnapshot({work_revision:7,team:{...team,...partial} as WorkTeam},'work')).toThrow(/Invalid team receipt/);
+    }
   });
 
   it('labels retrieved handoffs as prior runs, including their reference',()=>{
