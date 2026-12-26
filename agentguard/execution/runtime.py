@@ -140,7 +140,8 @@ class ExecutionRuntime:
     def _tick(self):
         with self.lock:
             saturated = self._team_at_capacity()
-        demand = False
+            occupied = set(self.channels) if saturated else ()
+        demand = 0
         with self.journal() as service:
             for session_id, reason in service.conn.execute("""SELECT id,reason_code FROM work_sessions s WHERE state='CONNECTING'
                 AND (reason_code<>'TEAM_WAKE_REQUESTED' OR NOT EXISTS (
@@ -148,7 +149,8 @@ class ExecutionRuntime:
                     WHERE m.session_id=s.id AND p.state='HELD'))
                 ORDER BY reason_code='TEAM_WAKE_REQUESTED',updated_at,id LIMIT 8""").fetchall():
                 if saturated and reason == 'TEAM_WAKE_REQUESTED':
-                    demand = True
+                    if session_id not in occupied:
+                        demand += 1
                     continue
                 self._submit('session:' + session_id, self._connect, session_id)
             for run_id, session_id, state in service.conn.execute("""SELECT r.id,r.session_id,r.state FROM work_runs r
@@ -736,7 +738,7 @@ class ExecutionRuntime:
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             self._fail_run(run_id, 'UNCERTAIN', 'RUN_RESPONSE_UNCONFIRMED')
 
-    def _check_channels(self, *, demand=False):
+    def _check_channels(self, *, demand=0):
         with self.lock:
             channels = list(self.channels.values())
         for channel in channels:
@@ -746,10 +748,11 @@ class ExecutionRuntime:
             if owner and not channel.get('run_id') and channel.get('native_session_id'):
                 with self.journal() as service:
                     released = service.release_team_session(channel['session_id'],channel['generation'],owner,
-                        resumable=channel.get('resumable',False),demand=demand)
+                        resumable=channel.get('resumable',False),demand=demand > 0)
                 if released:
                     self._close_channel(channel)
-                    demand = False
+                    # Yield up to one idle, resumable connection per actual waiter.
+                    demand = max(0, demand-1)
                     continue
             try:
                 identity = json.loads(channel['session']['identity_json'])

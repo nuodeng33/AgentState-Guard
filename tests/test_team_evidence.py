@@ -500,6 +500,35 @@ def test_oversized_plan_can_be_compacted_once_when_budget_allows(team):
     assert done["state"] == "COMPLETED" and done["runs_used"] == 4
 
 
+def test_connection_pressure_yields_one_idle_slot_per_waiter_only(team, monkeypatch):
+    lead, a, b = [member(team, name) for name in ("lead", "one", "two")]
+    authorize(team, [lead, a, b], max_parallel=2)
+    respond(
+        team,
+        step(team, "PLAN"),
+        {"assignments": [assignment("A2", "first"), assignment("A3", "second")]},
+    )
+    jobs = [step(team, "EXECUTE", session=sid) for sid in (a, b)]
+    advance = team.runtime._advance_stage
+    # Other work may need connections in the gap before the review starts.
+    monkeypatch.setattr(team.runtime, "_advance_stage", lambda *args: None)
+    for job in jobs:
+        respond(team, job, "Finished.")
+
+    def idle():
+        with team.runtime.lock:
+            return sum(not ch["run_id"] for ch in team.runtime.channels.values())
+
+    wait_for(idle, lambda n: n == 3, timeout=10)
+    team.runtime._check_channels(demand=2)
+    assert idle() == 1
+    assert sum(v.alive for v in team.providers.values()) == 1
+    monkeypatch.setattr(team.runtime, "_advance_stage", advance)
+    approve(team)
+    assert team_done(team)["state"] == "COMPLETED"
+    assert team.owner["sends"] == 4
+
+
 def test_one_available_connection_can_serve_a_team_in_order_without_replaying(team):
     team.runtime.channel_limit = 1
     lead, writer = new_members(team)
