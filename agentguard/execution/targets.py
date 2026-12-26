@@ -16,7 +16,7 @@ from .service import digest
 def _registered(service, session, identity):
     """Check the selected records again without launching a client or waking WSL."""
     app = service.conn.execute(
-        """SELECT a.source_id,a.metadata_json,s.source_id,s.identity_digest
+        """SELECT a.source_id,a.metadata_json,s.source_id,s.identity_digest,a.path
            FROM discovery_applications a JOIN protection_scopes s ON s.id=?
            WHERE a.id=?""",
         (session["scope_id"], session["application_id"]),
@@ -30,7 +30,17 @@ def _registered(service, session, identity):
         or app[3] != identity["scope"]
         or entry.get("provider") != provider
         or entry.get("identity") != identity["application"]
-        or entry.get("entry_path") != identity["entry_path"]
+        # Inventory updates can report a native process with no separate
+        # interpreter entry. The registered executable remains authoritative.
+        or _path_key(app[4]) != _path_key(identity["entry_path"])
+        or any(
+            path is not None
+            and (
+                not isinstance(path, str)
+                or _path_key(path) != _path_key(identity["entry_path"])
+            )
+            for path in (entry.get("entry_path"), entry.get("path"))
+        )
     ):
         raise WorkError("EXECUTION_IDENTITY_CHANGED")
     if provider == dsh.PROVIDER:

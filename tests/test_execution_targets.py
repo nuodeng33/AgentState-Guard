@@ -120,6 +120,53 @@ def test_discovery_of_claude_does_not_launch_a_different_adapter(setup):
         assert not svc.sessions(setup["work_id"])["items"]
 
 
+def test_live_process_inventory_preserves_the_registered_launch_target(
+    setup, monkeypatch
+):
+    """A native process can lack an interpreter entry while a team waits to wake."""
+    from agentguard.discovery import signatures
+
+    with setup["runtime"].service() as svc:
+        row = member(svc, setup)
+        identity = json.loads(row["identity_json"])
+        path = identity["entry_path"]
+        monkeypatch.setattr(signatures, "classify_metadata", lambda *_: ("CODEX", None))
+        app = svc.catalog._save_application(
+            "local",
+            {"path": path, "entry_path": None},
+            instances=[{"provider": "CODEX"}],
+        )
+        assert app == row["application_id"]
+        assert native_target(svc, row, connecting=True) is None
+        assert (
+            svc.validate_selection(
+                app, row["store_id"], row["scope_id"], expected=identity
+            )["identity"]
+            == identity
+        )
+        svc.session_ready(row["id"], "thread-one", str(uuid4()), {"send": True})
+        active = svc.one("work_sessions", row["id"])
+        assert native_target(svc, active) == "thread-one"
+        for field in ("path", "entry_path"):
+            with svc.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE discovery_applications SET metadata_json=json_set(metadata_json,?,?) WHERE id=?",
+                    ("$." + field, path + ".other", app),
+                )
+            with pytest.raises(WorkError, match="EXECUTION_IDENTITY_CHANGED"):
+                native_target(svc, active)
+            svc.catalog._save_application(
+                "local", {"path": path, "entry_path": None}, instances=[]
+            )
+        with svc.db.transaction() as conn:
+            conn.execute(
+                "UPDATE discovery_applications SET path=? WHERE id=?",
+                (path + ".other", app),
+            )
+        with pytest.raises(WorkError, match="EXECUTION_IDENTITY_CHANGED"):
+            native_target(svc, active)
+
+
 def test_dsh_requires_the_internal_text_only_store_and_acknowledged_handle(
     setup, monkeypatch
 ):
