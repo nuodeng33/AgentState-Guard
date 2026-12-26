@@ -42,6 +42,22 @@ Windows 桌面有在途或暂停的工作时，点关闭会保留后台服务。
 
 ## Windows 实机记录
 
+### 2026-12-27 · 后台协作与文件验收
+
+[安装版 c03990e](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924/artifacts/17924122757)使用隔离工作目录和本机已登录的 DSH、Codex，处理虚构的出行资料。以下运行均由 ASG 派发。
+
+在浏览器中授权一次，从四名候选中选择三名。DSH 拆分工作后，两名 Codex 分别交付 `notice.txt` 和 `distance.txt`，实际执行区间重叠 11.152 秒。DSH 收齐结果完成复核。共 4 次运行、2 份交接记录，未选中的第四名成员始终待命。核对两份文件的实际正文、执行者、版本及 SHA-256 时，交叉使用另一执行的编号会被拒绝。归档后重启，两个版本和最终正文仍可读取，未派发新指令。
+
+这次开启了资料共享，团队临时向量从峰值 2 条降到 0 条。工作资料在授权范围内继续可用。会话连接和测试提供方进程已释放。
+
+另一次实测关闭了资料共享。只有 Codex 指定目录中的时刻表含随机航次编号。首轮读取原稿并记录跨日航时需要复验，DSH 让团队返工。第二轮 Codex 重新读表，算出 23:52 到次日 00:09 共 17 分钟，纠正原票面上的 18 分钟，写入并读回 `night.html`。DSH 汇总的编号和实际时长与原文件及验算结果一致。全程授权一次，共 2 轮、6 次运行，中途没有人工补发指令。
+
+![真实 DSH 和 Codex 的第一轮任务、第二轮进度、已保存结果与文件核验](verification/work-ferry-team.png)
+
+[查看夜航时刻表的手机预览](verification/work-ferry-preview.png) · [核对安装、运行和恢复记录](verification/WORK_BACKGROUND_20261227.json)
+
+### 2026-12-26 · 首版自主协作
+
 2026 年 12 月 26 日，在[安装版 05e740a](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548/artifacts/17900175072)的工作台中给出一项模拟出行任务。预先登记 4 个会话，只选 DSH 和两个 Codex。授权一次后，未手工拆任务、转发消息或重派。第四个会话保持待命，未建立原生会话。
 
 ![从分工到复核用时 63.12 秒，两位 Codex 的执行区间重叠了 17.64 秒](verification/work-team-timing.png)
@@ -104,6 +120,8 @@ Codex A 将旅客公告更正为 23:46 发车、5 号站台。Codex B 独立核�
 | `POST /team/{team_id}/pause`、`/resume`、`/stop` | `expected_revision` 使用团队版本。状态冲突时刷新并核对后操作。 |
 
 ## 借鉴与取舍
+
+- [t3os 的运行环境](https://github.com/pingdotgg/t3os)和[按需显示](https://github.com/pingdotgg/t3os/blob/main/docs/daily-use.md)启发了 ASG 的后台运行和按需预览。Windows 的实现继续使用本机的登录、目录和权限。预览仅覆盖受限静态页面，无需部署 Linux 系统或开启免密提权。
 
 - [OpenAI Agents SDK 的管理者与交接](https://openai.github.io/openai-agents-python/multi_agent/)区分了由单一负责人汇总和移交对话控制权。这里由用户选出的带队人负责结果，派发权限由 Core 掌握。
 - [LangGraph 的分工与复核循环](https://docs.langchain.com/oss/python/langgraph/workflows-agents)和[检查点](https://docs.langchain.com/oss/python/langgraph/persistence)启发了两个设计。拆分和复核交给模型，已经完成的分支由本地数据库记住，下一轮只需补齐缺口。

@@ -1,0 +1,494 @@
+{
+  "product_commit": "c03990ebb7e1d41698bea656f607e2c756c7a8de",
+  "public_branch": "fix/windows-native-install",
+  "verified_local_date": "2026-12-27",
+  "scope": "Windows x64. Separate test data. Controlled-provider fixtures and live runs are labeled independently.",
+  "local_core_windows_python312": {
+    "passed": 1834,
+    "skipped": 32,
+    "skip_note": "Platform-specific, explicitly opt-in integration cases and an optional model case. A separate retrieval run used the real local model."
+  },
+  "local_source_and_offline_build": {
+    "headless_local": {
+      "result": "PASS",
+      "no_console_no_inherited_handles": true,
+      "immutable_snapshot": true,
+      "phone_width": 390,
+      "checked_files": 2,
+      "vector_reuse_revocation_rebuild": true,
+      "replayed": 0,
+      "integrity": "ok"
+    },
+    "packaged_readers_verified": true,
+    "frontend": {
+      "component_tests": 559,
+      "files": 68,
+      "scope": "Browser against local Core and SQLite. Controlled provider replies.",
+      "frontend_index_sha256_lf": "95f4259f9db497b610296a95b3b1873012099b16de6645a5935e1dabc35c7189",
+      "workflow_checks": 22,
+      "pending_restart_resends": 0,
+      "manual_recovery": {
+        "resends": 0,
+        "new_files_retained": true,
+        "reservation_released": true,
+        "attention_remaining": 0,
+        "interrupted": true,
+        "restart_replayed": false,
+        "outcome": "PASS"
+      },
+      "team_flows": [
+        {
+          "scenario": "Automatic handoff and recheck",
+          "calls": 8,
+          "initial_connections": 3,
+          "resumes": 0,
+          "same_identity_on_resume": true,
+          "outcome": "PASS"
+        },
+        {
+          "scenario": "Pause and extend after review",
+          "calls": 8,
+          "initial_connections": 3,
+          "resumes": 3,
+          "same_identity_on_resume": true,
+          "outcome": "PASS"
+        },
+        {
+          "scenario": "Recover safely without manual intervention",
+          "calls": 6,
+          "initial_connections": 3,
+          "resumes": 0,
+          "same_identity_on_resume": true,
+          "outcome": "PASS"
+        }
+      ]
+    },
+    "desktop": {
+      "rust_release_tests": 8,
+      "ci_lock_generated_and_reused": true,
+      "fixture_limit": "Windows x64 hidden Tauri integration in a separate disposable profile, independent of the packaged installer. Rust host sources match. A test wrapper ran a source Core with discovery disabled. Work activity came from a synthetic held plan. No live model calls.",
+      "preliminary_fixture": {
+        "tray_registered": true,
+        "active_close_kept_process": true,
+        "explicit_background": true,
+        "restart_count": 3,
+        "stopped_on_fourth_failure": true,
+        "manual_retry": true,
+        "all_processes_released": true,
+        "port_released": true
+      }
+    },
+    "execution_regression_subset": {
+      "passed": 48,
+      "skipped": 0
+    },
+    "retrieval_with_local_model": {
+      "passed": 7,
+      "skipped": 0
+    },
+    "v24_controlled_upgrade": {
+      "simulated": true,
+      "initial_schema": 24,
+      "final_schema": 25,
+      "runs_preserved": 4,
+      "initial_checks": "UNSPECIFIED",
+      "completed_team_preserved": true,
+      "unchanged_events": true,
+      "no_redispatch": true,
+      "cold_starts": 2,
+      "temporary_copy_removed": true
+    },
+    "load_test": {
+      "scope": "Six independent teams on one Windows Core and SQLite. Controlled providers, 1.1 s minimum response hold per turn. End-to-end elapsed time from scheduler release to last completion. No real model latency is measured.",
+      "order": [
+        "before1",
+        "after1",
+        "after2",
+        "before2",
+        "before3",
+        "after3"
+      ],
+      "works": 6,
+      "selected": 18,
+      "not_selected": 6,
+      "files": 12,
+      "runs": 24,
+      "per_team_parallel": 2,
+      "global_connection_limit": 8,
+      "all_cases_passed": true,
+      "before": {
+        "commit": "d3a7c7050d314730024e3b8813ed1169a243175c",
+        "seconds": [
+          37.69,
+          37.55,
+          38.92
+        ],
+        "median": 37.69,
+        "active_peaks": [
+          6,
+          6,
+          6
+        ]
+      },
+      "after": {
+        "commit": "7f3738ed86f750ab0dda90e5ab1048fedb4dfd6d",
+        "seconds": [
+          19.06,
+          18.89,
+          18.78
+        ],
+        "median": 18.89,
+        "active_peaks": [
+          8,
+          8,
+          8
+        ]
+      },
+      "median_reduction_percent": 49.9
+    }
+  },
+  "negative_delivery_case": {
+    "case": "Controlled writer failed. A different member returned a text result without the authorized file.",
+    "status": "HELD",
+    "reason": "TEAM_ROUND_LIMIT",
+    "file_check": "TEAM_FILE_MISSING",
+    "published": false,
+    "skipped_descendants": 1
+  },
+  "github_actions": {
+    "Android Build": {
+      "id": 51977799133,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977799133"
+    },
+    "Core CI": {
+      "id": 51977798978,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798978",
+      "jobs": {
+        "frontend": "success",
+        "test (3.11)": "success",
+        "test (3.12)": "success",
+        "test (3.13)": "success",
+        "pending-instruction-windows": "success",
+        "local-workflow": "success",
+        "wheel": "success"
+      }
+    },
+    "Android Emulator Runtime": {
+      "id": 51977798913,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798913"
+    },
+    "Desktop Windows": {
+      "id": 51977798924,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924",
+      "jobs": {
+        "sidecar-build": "success",
+        "frontend-build": "success",
+        "recovery-process": "success",
+        "sidecar-smoke": "success",
+        "tauri-build": "success",
+        "msi-smoke": "success",
+        "runtime-smoke": "success"
+      }
+    }
+  },
+  "msi": {
+    "download": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924/artifacts/17924122757",
+    "archive_sha256": "c7513d2f63db85135906351c21f3a680e927145dea9f8b17695e905dbcc7948f",
+    "archive_bytes": 79243384,
+    "msi_sha256": "cc0b5868ec5381110f552da15908b66925863de22afe2431dfb2ffc9f86c0bb4",
+    "msi_bytes": 79450112,
+    "installed_files_sha256": {
+      "agentguard-sidecar.exe": "dd14bab574cff625318ff0d250425535dcb516da52b9641fb8c194180a15df9b",
+      "agentstate-guard.exe": "dbd62ecf9257af92ca2feafd4f1840e6fd9b8555417aa592a70a13148431f891"
+    },
+    "matched_admin_extraction": true
+  },
+  "installed_independent_core": {
+    "no_console_no_inherited_handles": true,
+    "result": "PASS",
+    "desktop_csp_simulated": true,
+    "checked_files": 2,
+    "immutable_snapshot": true,
+    "source": true,
+    "phone_width": 390,
+    "external": [],
+    "errors": [],
+    "replayed": 0,
+    "vector_reuse_revocation_rebuild": true,
+    "integrity": "ok"
+  },
+  "installed_upgrade_on_copy": {
+    "source_files": 6,
+    "before_schema": 10,
+    "after_schema": 25,
+    "original_tables": 23,
+    "original_row_count": 2403,
+    "all_original_rows_preserved": true,
+    "bridge_once": true,
+    "reopened_work": true,
+    "reopened_parent_child": true,
+    "reopened_artifact": true,
+    "retrieved_shared_context_twice": true,
+    "no_dispatch": true,
+    "unchanged_migration_history": true,
+    "all_six_sha256_and_mtimes_match": true,
+    "temporary_copy_removed": true,
+    "integrity_check": "ok",
+    "foreign_key_check": "ok",
+    "status": "PASS"
+  },
+  "installed_parallel_team": {
+    "mode": "installed",
+    "asset": "/assets/index-hHup5cqD.js",
+    "schema": 25,
+    "rounds": 1,
+    "runs_used": 4,
+    "max_runs": 12,
+    "max_parallel": 2,
+    "peak_active": 2,
+    "peak_running_inbox": 2,
+    "peak_background_works": 1,
+    "final_inbox": {
+      "review": 1,
+      "running": 0,
+      "attention": 0,
+      "background": 0
+    },
+    "browser_authorizations": 1,
+    "selected": 3,
+    "unselected_sessions_unchanged": 1,
+    "retrieval": "READY",
+    "source_marker_recovered": true,
+    "provider_overlap_seconds": 11.152,
+    "parallel_observed": true,
+    "file_validations": [
+      {
+        "filename": "notice.txt",
+        "sha256": "03e02b118168af338fa5e907fb4dd68aa1bc72fc782f942c69914b43758aeec1",
+        "bytes": 128,
+        "mismatched_run_denied": true,
+        "sha256_and_snapshot_match": true,
+        "assigned_writer": true,
+        "browser_previews": 2,
+        "semantic_check": "PASS"
+      },
+      {
+        "filename": "distance.txt",
+        "sha256": "16c1e6b5d5481cf020a41bac0f27097b9994ab9ee2da30731ae169b7eebb4951",
+        "bytes": 148,
+        "mismatched_run_denied": true,
+        "sha256_and_snapshot_match": true,
+        "assigned_writer": true,
+        "browser_previews": 2,
+        "semantic_check": "PASS"
+      }
+    ],
+    "archived_restart_without_dispatch": true,
+    "full_result_readback_before_and_after_restart": true,
+    "distinct_dispatches": 4,
+    "tool_events": [
+      {
+        "kind": "PLAN",
+        "role": "lead",
+        "tools": 0
+      },
+      {
+        "kind": "EXECUTE",
+        "role": "worker",
+        "tools": 6
+      },
+      {
+        "kind": "EXECUTE",
+        "role": "counter",
+        "tools": 8
+      },
+      {
+        "kind": "REVIEW",
+        "role": "lead",
+        "tools": 0
+      }
+    ],
+    "product_commit": "c03990ebb7e1d41698bea656f607e2c756c7a8de",
+    "sidecar_sha256": "dd14bab574cff625318ff0d250425535dcb516da52b9641fb8c194180a15df9b",
+    "handoff_count": 2,
+    "max_team_embeddings_observed": 2,
+    "team_embeddings_after_completion": 0,
+    "provider_children_after_release": 0,
+    "observed_real_providers": [
+      "DEEPSEEK_HARNESS",
+      "CODEX"
+    ],
+    "parallel_observed_via_process": true,
+    "line_endings_normalized_for_javascript_comparison": true
+  },
+  "installed_two_round_team": {
+    "result": "PASS",
+    "mode": "installed",
+    "commit": "c03990ebb7e1d41698bea656f607e2c756c7a8de",
+    "selected": 2,
+    "unselected": 1,
+    "sharing": false,
+    "first_round_unpublished": true,
+    "runs": 6,
+    "rounds": 2,
+    "max_runs": 10,
+    "max_parallel": 1,
+    "limit_rounds": 3,
+    "issue_count": 1,
+    "closed_by_recheck": 1,
+    "outstanding": 0,
+    "agent_calls_per_run": 1,
+    "team_authorizations": 1,
+    "interventions_after_launch": 0,
+    "providers": [
+      "DEEPSEEK_HARNESS",
+      "CODEX"
+    ],
+    "first_round": "read only and report open check",
+    "second_round": "recheck elapsed minutes and publish",
+    "unique_source_marker_transferred": true,
+    "elapsed_minutes": 17,
+    "reported_minutes": 18,
+    "schedule_unchanged": true,
+    "verified_html_sha256": "541189ceb46a99c29c87ce34e72d3eea7673b0032840d211db876e6cad9eee83",
+    "versioned_snapshot_opened": true,
+    "released": true,
+    "steps": [
+      {
+        "kind": "PLAN",
+        "round": 1,
+        "role": "lead"
+      },
+      {
+        "kind": "EXECUTE",
+        "round": 1,
+        "role": "editor"
+      },
+      {
+        "kind": "REVIEW",
+        "round": 1,
+        "role": "lead"
+      },
+      {
+        "kind": "PLAN",
+        "round": 2,
+        "role": "lead"
+      },
+      {
+        "kind": "EXECUTE",
+        "round": 2,
+        "role": "editor"
+      },
+      {
+        "kind": "REVIEW",
+        "round": 2,
+        "role": "lead"
+      }
+    ],
+    "original_program_hash_verified": true
+  },
+  "installed_desktop": {
+    "controls": "Windows UI Automation, isolated copy of completed live team",
+    "home_counts": true,
+    "all_six_stages": true,
+    "checkpoints": true,
+    "night_preview": true,
+    "phone_preview": true,
+    "source_preview": true,
+    "recheck_visible": true,
+    "background_uia_dispatched": 10,
+    "unsupported_invoke_not_sent": 2,
+    "foreground_or_cursor_changed": false,
+    "title_bar_close": true,
+    "supervisor": {
+      "tray_or_minimized": true,
+      "hidden": true,
+      "minimized": false,
+      "held_plan_only": true,
+      "service_survived": true,
+      "recovery_delays": [
+        3.27,
+        5.28,
+        10.16
+      ],
+      "reopened_results": 3,
+      "no_fourth_restart_after_seconds": 13
+    },
+    "commit": "c03990ebb7e1d41698bea656f607e2c756c7a8de",
+    "same_default_profile": true,
+    "original_files": 6,
+    "result_api_verified": true,
+    "new_runs": 0,
+    "integrity_check": "ok",
+    "fixture_closed": true,
+    "scope": "Standard desktop, isolated archived two-round team plus a held test plan with no dispatched agents. No click on the physical tray icon. Tested forced loss of the owned Core, not concurrent model execution during a crash.",
+    "isolated_non_input_desktop_attempt": "WebView2 failed to initialize there. Results above were measured separately with the nonactivating desktop launcher.",
+    "live_preview_readback": true
+  },
+  "installed_archived_page": {
+    "result": "PASS",
+    "checkpoints": 6,
+    "outstanding": 0,
+    "elapsed_minutes": 17,
+    "scheduled_calls": 0,
+    "source_matches": true,
+    "preview_width": 390,
+    "external_requests": 0,
+    "errors": 0,
+    "desktop_csp_simulated": true
+  },
+  "earlier_failed_case": {
+    "mode": "Reread original recorded worker outputs in isolation. Original run remains HELD.",
+    "original": "TEAM_RUN_LIMIT",
+    "original_calls": 10,
+    "actual_elapsed_minutes": 17,
+    "file_check_passed": true,
+    "per_handoff": [
+      {
+        "raised_before": 1,
+        "raised_after": 1,
+        "still_open": 1
+      },
+      {
+        "raised_before": 3,
+        "raised_after": 1,
+        "still_open": 2
+      },
+      {
+        "raised_before": 0,
+        "raised_after": 0,
+        "still_open": 0
+      },
+      {
+        "raised_before": 1,
+        "raised_after": 0,
+        "still_open": 0
+      },
+      {
+        "raised_before": 0,
+        "raised_after": 0,
+        "still_open": 0
+      },
+      {
+        "raised_before": 1,
+        "raised_after": 0,
+        "still_open": 0
+      }
+    ],
+    "previous_commit": "7f3738ed86f750ab0dda90e5ab1048fedb4dfd6d"
+  },
+  "limits": [
+    "Static HTML uses an isolated viewport and no scripts or external resources. No full virtual graphical desktop or t3os installation.",
+    "A run budget is not a token or currency budget. Structured reports and model reviews can still make factual errors.",
+    "No elevation changes, machine boot, sleep or power-loss test. The original Windows business database has not been migrated.",
+    "The installed desktop was exercised on isolated records. Real provider teams used their own disposable data directories."
+  ]
+}

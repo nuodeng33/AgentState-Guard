@@ -2,13 +2,19 @@
 
 Local-first environment state guard for AI development environments.
 
-## 2026-12-26 · 后台协作与文件验收
+## 2026-12-27 · 后台协作与文件验收
+
+[下载 Windows x64 安装包](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924/artifacts/17924122757) · [Windows 构建与安装检查](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924) · [Core CI](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798978)
+
+本次开发预览对应 `c03990e`。登录 GitHub 下载 ZIP，解压后运行 MSI。升级前请等待当前指令结束并退出 ASG。已收至托盘的窗口可通过托盘菜单退出。
 
 在「我的工作」查看谁在执行、哪一步需要你处理、哪些成果可以验收。选择一行直接打开相应的运行或交付。Windows 版有工作时可以关窗收至托盘，再次打开 ASG 回到工作台。
 
 在「派工 → 自主协作」选本次成员，核对可写目录、交付文件、并行上限和总运行次数。文件缺失、没有实际改动、正文不符或交接仍有未解决项时，即使带队人给出通过，团队也要在授权范围内返工。点击「查看文件」可核对当时保存的文本或静态网页。
 
-[看工作首页](docs/verification/work-inbox.png) · [看并行与文件核验](docs/verification/team-file-checks.png) · [操作与恢复说明](docs/WORK_TEAMS.md) · [实施计划](docs/WORK_AUTONOMY_PLAN_20261226.md)
+实测 DSH 带队、两名 Codex 并行交付，两份文件均通过核验。另一项夜航时刻表任务只授权一次，团队分两轮排查并修正了跨日时长。[看两轮任务卡](docs/verification/work-ferry-team.png) · [看交付页面](docs/verification/work-ferry-preview.png)
+
+[看工作首页](docs/verification/work-inbox.png) · [操作与恢复说明](docs/WORK_TEAMS.md) · [实施计划与对照结果](docs/WORK_AUTONOMY_PLAN_20261226.md) · [实机验收记录](docs/verification/WORK_BACKGROUND_20261227.json)
 
 ## 2026-12-26 · 自主协作开发预览
 

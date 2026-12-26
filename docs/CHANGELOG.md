@@ -1,6 +1,8 @@
 # Changelog
 
-## 2026-12-26 — Background execution and delivery checks
+## 2026-12-27 — Background execution and delivery checks
+
+- [Windows x64 build c03990e](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924/artifacts/17924122757) · [Windows build and installation checks](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924) · [Core CI](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798978)
 
 - The Work inbox groups decisions, active runs and results awaiting acceptance. Each row opens the corresponding run, team, or submitted version.
 - Windows can keep its owned Core running in the tray and retry a failed Core three times. A second launch opens the same window. Quitting explicitly stops the owned processes. A listener from another process is never adopted.
@@ -9,6 +11,8 @@
 - Inspect a verified text file or switch between desktop and phone layouts for a static HTML snapshot. Scripts and external resources are disabled. See [screenshots and limits](WORK_TEAMS.md).
 - Outstanding issues follow the team into later rounds. A specific recheck can close a reported issue. A run with unknown outcome now supports inspection and explicit handoff without a second send.
 - SQLite migration 25 preserves v24 authorizations. Existing teams keep their round cap and acquire no new file requirements.
+- With six teams and eight available connections, yielding idle sessions in batches reduced median elapsed time from 37.69 s to 18.89 s in a controlled Windows test. The test used simulated provider responses. [Method and limitations](WORK_AUTONOMY_PLAN_20261226.md)
+- Fixed an issue where quoting an earlier blocker in a successful review could reopen the issue and waste the remaining run budget. An installed DSH and Codex team then completed the same task in two rounds with one authorization. [Installed build evidence](verification/WORK_BACKGROUND_20261227.json)
 
 ## 2026-12-26 — Autonomous Work teams
 
