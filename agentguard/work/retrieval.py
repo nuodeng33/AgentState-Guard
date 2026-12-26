@@ -5,16 +5,18 @@ import math
 import re
 import threading
 import unicodedata
-from collections import Counter, OrderedDict
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
 from agentguard.core.sanitizer import contains_sensitive_data
+from agentguard.work.vector_index import MODEL_ASSETS, WorkVectorIndex
 
 _lock = threading.Lock()
-_vectors = OrderedDict()
 _logger = logging.getLogger(__name__)
 _PREFIX = "为这个句子生成表示以用于检索相关文章："
+_DOCUMENT_LIMIT = 256
+_HANDOFF_LIMIT = 64
 
 
 class ModelChecksumError(ValueError):
@@ -28,10 +30,7 @@ def _encoder():
     from tokenizers import Tokenizer
 
     folder = Path(__file__).with_name("model")
-    for name, digest in (
-        ("model_quantized.onnx", "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"),
-        ("tokenizer.json", "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26"),
-    ):
+    for name, digest in MODEL_ASSETS:
         with (folder / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ModelChecksumError(name)
@@ -66,17 +65,21 @@ def _terms(text):
     return Counter(tokens)
 
 
-def _hybrid_rank(texts, instruction, scores):
-    """Reciprocal rank fusion of BM25 and BGE cosine, as in the local study."""
+def _lexical_scores(texts, instruction):
     terms = _terms(instruction)
     corpus = [_terms(text) for text in texts]
-    average = max(1.0, sum(c.total() for c in corpus)/len(corpus))
+    lengths = [doc.total() for doc in corpus]
+    average = max(1.0, sum(lengths)/len(corpus))
     frequencies = Counter(term for doc in corpus for term in doc)
-    lexical = [
+    return [
         sum(math.log1p((len(corpus)-frequencies[t]+0.5)/(frequencies[t]+0.5)) *
-            doc[t]*2.2/(doc[t]+1.2*(0.25+0.75*doc.total()/average)) for t in terms if doc[t])
-        for doc in corpus
+            doc[t]*2.2/(doc[t]+1.2*(0.25+0.75*length/average)) for t in terms if doc[t])
+        for doc, length in zip(corpus, lengths, strict=True)
     ]
+
+
+def _hybrid_rank(lexical, scores):
+    """Reciprocal rank fusion of BM25 and BGE cosine, as in the local study."""
     combined = Counter()
     for values in (scores, lexical):
         for rank, idx in enumerate(sorted(range(len(values)), key=values.__getitem__, reverse=True)[:6], 1):
@@ -87,28 +90,59 @@ def _hybrid_rank(texts, instruction, scores):
     return [i for i, _ in combined.most_common() if scores[i] >= .4 or lexical[i] >= 2.0][:3]
 
 
-def _similarities(texts, query):
-    # Cache normalized embeddings only; modified tasks get a new text digest.
+def _similarities(texts, query, *, index, lexical):
+    # The query is ephemeral. The local index stores only normalized source vectors.
     with _lock:
         encode = _encoder()
         query_vector = encode([_PREFIX + query[:1800]])[0]
-        vectors = []
-        for offset in range(0, len(texts), 8):
-            batch = texts[offset:offset+8]
-            keys = [hashlib.sha256(text.encode()).digest() for text in batch]
-            missing = {key: text for key, text in zip(keys, batch) if key not in _vectors}
-            if missing:
-                _vectors.update(zip(missing, encode(list(missing.values())), strict=True))
-            for key in keys:
-                _vectors.move_to_end(key)
-                vectors.append(_vectors[key])
-            while len(_vectors) > 256:
-                _vectors.popitem(last=False)
-        return [float(vector @ query_vector) for vector in vectors]
+        vectors = index.vectors(texts, encode, lexical)
+        return [
+            sum(float(a) * float(b) for a, b in zip(query_vector, vector, strict=True))
+            if vector is not None else 0.0
+            for vector in vectors
+        ]
 
 
-def retrieve(conn, work_id, instruction, requirement_version, exclude=()):
+def _authority(conn, work_id, requirement_version, team_id):
+    row = conn.execute("""
+        SELECT g.grant_revision, w.revision FROM work_context_sharing g
+        JOIN works w ON w.id=g.work_id
+        WHERE g.work_id=? AND g.enabled=1 AND w.requirement_version=?
+    """, (work_id, requirement_version)).fetchone()
+    if not row:
+        return None
+    if team_id is not None and not conn.execute("""
+        SELECT 1 FROM work_stage_plans p JOIN work_teams m ON m.plan_id=p.id
+        WHERE p.id=? AND p.work_id=? AND p.requirement_version=?
+          AND p.state='ACTIVE' AND json_extract(sharing_json,'$.enabled')=1
+          AND json_extract(sharing_json,'$.grant_revision')=?
+    """, (team_id, work_id, requirement_version, row[0])).fetchone():
+        return None
+    return row
+
+
+def _team_handoffs(conn, work_id, team_id):
+    # General Work previews cannot read a team's private summaries or internal tasks.
+    return conn.execute("""
+        SELECT 'handoff',st.run_id,NULL,t.title,substr(n.summary,1,700),r.completed_at,p.requirement_version,1
+        FROM work_team_nodes n
+        JOIN work_stage_steps st ON st.plan_id=n.plan_id AND st.task_id=n.task_id
+        JOIN work_team_members m ON m.plan_id=n.plan_id AND m.session_id=st.session_id
+        JOIN work_stage_plans p ON p.id=n.plan_id
+        JOIN work_tasks t ON t.id=n.task_id AND t.work_id=p.work_id
+        JOIN work_runs r ON r.id=st.run_id AND r.work_id=p.work_id AND r.session_id=st.session_id
+        WHERE p.work_id=? AND p.id=? AND p.state='ACTIVE'
+          AND st.state='COMPLETED' AND n.kind='EXECUTE' AND trim(n.summary)<>''
+          AND r.state='COMPLETED' AND r.completed_at IS NOT NULL
+        ORDER BY r.completed_at DESC,st.run_id LIMIT ?
+    """, (work_id, team_id, _HANDOFF_LIMIT + 1)).fetchall()
+
+
+def retrieve(conn, work_id, instruction, requirement_version, exclude=(), *, team_id=None, grant_revision=None):
     """Return versioned excerpts only from this Work, labelled for interpretation."""
+    authority = _authority(conn, work_id, requirement_version, team_id)
+    if not authority or grant_revision is not None and grant_revision != authority[0]:
+        return {"status": "OFF", "items": []}
     excluded = {(ref.kind, ref.ref_id, ref.version) for ref in exclude}
     rows = conn.execute("""
         SELECT kind, ref_id, version, title, excerpt, stamp, applies_to, latest FROM (
@@ -119,24 +153,38 @@ def retrieve(conn, work_id, instruction, requirement_version, exclude=()):
             FROM work_reviews r JOIN work_submissions s ON s.id=r.submission_id AND s.work_id=r.work_id WHERE r.work_id=?
           UNION ALL SELECT 'requirement', work_id, version, 'Requirement v'||version, substr(body,1,700), created_at, version, 1
             FROM work_requirements WHERE work_id=?
-          UNION ALL SELECT 'task', id, NULL, title, substr(body,1,700), updated_at, NULL, 1
-            FROM work_tasks WHERE work_id=?
-        ) ORDER BY stamp DESC, kind, ref_id, version DESC LIMIT 65
-    """, (work_id,)*4).fetchall()
-    coverage = {'candidate_limit': 64, 'excerpt_limit': 700, 'truncated': len(rows) > 64}
-    candidates = [r for r in rows[:64] if tuple(r[:3]) not in excluded and not contains_sensitive_data(r[3]+' '+r[4])]
+          UNION ALL SELECT 'task', t.id, NULL, t.title, substr(t.body,1,700), t.updated_at, NULL, 1
+            FROM work_tasks t WHERE t.work_id=?
+              AND NOT EXISTS (SELECT 1 FROM work_team_nodes n WHERE n.task_id=t.id)
+        ) ORDER BY stamp DESC, kind, ref_id, version DESC LIMIT ?
+    """, (work_id,)*4 + (_DOCUMENT_LIMIT + 1,)).fetchall()
+    handoffs = _team_handoffs(conn, work_id, team_id) if team_id else []
+    coverage = {
+        'candidate_limit': _DOCUMENT_LIMIT, 'excerpt_limit': 700,
+        'truncated': len(handoffs) > _HANDOFF_LIMIT or len(rows) + len(handoffs) > _DOCUMENT_LIMIT,
+    }
+    rows = [*handoffs[:_HANDOFF_LIMIT], *rows]
+    candidates = [r for r in rows[:_DOCUMENT_LIMIT] if tuple(r[:3]) not in excluded and not contains_sensitive_data(r[3]+' '+r[4])]
     if not candidates:
         return {"status": "EMPTY", "items": [], "coverage": coverage}
     texts = [r[3]+'\n'+r[4] for r in candidates]
     try:
-        scores = _similarities(texts, instruction)
-        best = _hybrid_rank(texts, instruction[:1800], scores)
+        index = WorkVectorIndex(conn, work_id, *authority, team_id, candidates)
+        lexical = _lexical_scores(texts, instruction[:1800])
+        scores = _similarities(texts, instruction, index=index, lexical=lexical)
+        coverage["vector_index"] = index.status
+        coverage["vectors_reused"] = index.reused
+        coverage["unindexed"] = index.unindexed
+        best = _hybrid_rank(lexical, scores)
     except ModelChecksumError as error:
         _logger.error("Bundled retrieval asset checksum mismatch: %s", error)
         return {"status": "UNAVAILABLE", "reason_code": "WORK_RETRIEVAL_MODEL_CHECKSUM", "items": [], "coverage": coverage}
     except Exception as error:  # noqa: BLE001 - optional native runtimes define nonstandard exception classes
         _logger.warning("Work retrieval unavailable (%s)", type(error).__name__)
         return {"status": "UNAVAILABLE", "reason_code": "WORK_RETRIEVAL_UNAVAILABLE", "items": [], "coverage": coverage}
+    current = _authority(conn, work_id, requirement_version, team_id)
+    if not current or current[0] != authority[0]:
+        return {"status": "OFF", "items": []}
     items = []
     for index in best:
         kind, ref_id, version, title, body, stamp, applies_to, latest = candidates[index]

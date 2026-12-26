@@ -112,6 +112,7 @@ class PendingInstructionMixin:
 
         def apply(conn, timestamp):
             current = self.one('work_sessions', session_id, work_id)
+            self.ensure_session_free(session_id)
             if current['revision'] != command.expected_revision or current['state'] != 'READY':
                 raise WorkError('SESSION_REVISION_CONFLICT')
             self.verify_shared_context(work_id, shared)

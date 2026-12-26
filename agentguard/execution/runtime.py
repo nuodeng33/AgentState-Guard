@@ -116,17 +116,31 @@ class ExecutionRuntime:
             # means a resumed plan can reserve a fresh connection without replaying a turn.
             for plan_id,task_id in conn.execute("""SELECT st.plan_id,st.task_id FROM work_stage_steps st
                 JOIN work_stage_plans p ON p.id=st.plan_id WHERE st.state='STARTING' AND st.run_id IS NULL
-                AND p.state='ACTIVE' AND NOT EXISTS(SELECT 1 FROM work_requests w WHERE w.request_id=st.request_id)""").fetchall():
+                AND (p.state='ACTIVE' OR (p.state='HELD' AND EXISTS(SELECT 1 FROM work_teams WHERE plan_id=p.id)))
+                AND NOT EXISTS(SELECT 1 FROM work_requests w WHERE w.request_id=st.request_id)""").fetchall():
                 conn.execute("""UPDATE work_stage_steps SET state='WAITING',reason_code='STAGE_RESTARTED_BEFORE_SEND',
                     request_id=?,session_revision=NULL WHERE plan_id=? AND task_id=?""",(str(uuid4()),plan_id,task_id))
         for session_id, run_id in finalizing:
             self._submit('finalize:' + run_id, self._finalize, session_id, run_id)
 
+    def awaiting_discovery(self):
+        # Recovery starts before background discovery publishes its first inventory.
+        # A missing observation at this point does not mean the selected agent vanished.
+        return (getattr(self.protection, 'background_discovery', False)
+                and not self.protection.initial_discovery_complete.is_set())
+
     def _tick(self):
         with self.journal() as service:
-            for session_id, in service.conn.execute("SELECT id FROM work_sessions WHERE state='CONNECTING' ORDER BY created_at LIMIT 8").fetchall():
+            for session_id, in service.conn.execute("""SELECT id FROM work_sessions s WHERE state='CONNECTING'
+                AND (reason_code<>'TEAM_WAKE_REQUESTED' OR NOT EXISTS (
+                    SELECT 1 FROM work_team_members m JOIN work_stage_plans p ON m.plan_id=p.id
+                    WHERE m.session_id=s.id AND p.state='HELD')) ORDER BY created_at LIMIT 8""").fetchall():
                 self._submit('session:' + session_id, self._connect, session_id)
-            for run_id, session_id, state in service.conn.execute("SELECT id,session_id,state FROM work_runs WHERE state IN ('QUEUED','CANCELLING') ORDER BY created_at LIMIT 8").fetchall():
+            for run_id, session_id, state in service.conn.execute("""SELECT r.id,r.session_id,r.state FROM work_runs r
+                WHERE r.state='CANCELLING' OR (r.state='QUEUED' AND NOT EXISTS (
+                    SELECT 1 FROM work_stage_steps st JOIN work_teams t ON t.plan_id=st.plan_id
+                    JOIN work_stage_plans p ON p.id=t.plan_id WHERE st.run_id=r.id AND p.state='HELD'))
+                ORDER BY r.created_at LIMIT 8""").fetchall():
                 self._submit('run:' + run_id if state == 'QUEUED' else 'cancel:' + run_id,
                              self._dispatch if state == 'QUEUED' else self._cancel, session_id, run_id)
         with self.journal() as service:
@@ -145,9 +159,10 @@ class ExecutionRuntime:
             with self.journal() as service:
                 steps = service.conn.execute("""SELECT p.work_id,p.id,st.task_id FROM work_stage_steps st
                     JOIN work_stage_plans p ON p.id=st.plan_id LEFT JOIN work_runs r ON r.id=st.run_id
-                    WHERE (p.state='ACTIVE' AND st.state IN ('WAITING','STARTING')) OR
-                    (st.state='RUNNING' AND r.state IN ('COMPLETED','FAILED','CANCELLED','INTERRUPTED','UNCERTAIN'))
-                    ORDER BY st.rowid""").fetchall()
+                    WHERE (? AND p.state='ACTIVE' AND st.state IN ('WAITING','STARTING')) OR
+                    (st.state='RUNNING' AND r.state IN ('COMPLETED','FAILED','CANCELLED','INTERRUPTED','UNCERTAIN')
+                     AND (p.state='ACTIVE' OR NOT EXISTS(SELECT 1 FROM work_teams WHERE plan_id=p.id)))
+                    ORDER BY st.rowid""", (not self.awaiting_discovery(),)).fetchall()
             for work_id, plan_id, task_id in steps:
                 self._submit('stage:'+plan_id+':'+task_id,self._advance_stage,work_id,plan_id,task_id)
         if current - self.last_check >= 2:
@@ -162,7 +177,9 @@ class ExecutionRuntime:
         with self.service() as service:
             try:
                 service.advance_stage(work_id,plan_id,task_id)
-            except (WorkError, OSError, RuntimeError, ValueError) as error:
+            except (WorkError, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+                if isinstance(error, sqlite3.OperationalError) and getattr(error, 'sqlite_errorcode', 0) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    return
                 reason = getattr(error,'code',getattr(error,'reason_code','STAGE_PLAN_UNAVAILABLE'))
                 if reason not in ('EXECUTION_WRITER_BUSY','PROTECTION_RECOVERY_BUSY'):
                     service.hold_stage(work_id,plan_id,task_id,reason)
@@ -236,9 +253,16 @@ class ExecutionRuntime:
                 session = service.one('work_sessions', session_id)
                 if session['state'] != 'CONNECTING':
                     return
-                if session['reason_code'] == 'SESSION_WAKE_REQUESTED':
+                team_owner = None
+                if session['reason_code'] == 'TEAM_WAKE_REQUESTED':
+                    team_owner = service.team_wake_owner(session)
+                    if not team_owner:
+                        return
+                if session['reason_code'] in {'SESSION_WAKE_REQUESTED','TEAM_WAKE_REQUESTED'}:
                     session = service.restore_dispatch_identity(session)
                 self._validate_selection(service, session)
+                if team_owner and service.team_wake_owner(session) != team_owner:
+                    return
                 with self.lock:
                     if len(self.channels) >= 8:
                         raise WorkError('EXECUTION_CONNECTION_LIMIT', 503)
@@ -246,11 +270,15 @@ class ExecutionRuntime:
                     channel = {'session_id': session_id, 'generation': generation, 'run_id': None,
                                'text': [], 'text_bytes': 0, 'text_item': None, 'text_at': None,
                                'provider': None, 'session': session, 'pending_terminal': [], 'cancel_sent': False,
-                               'output_items': set()}
+                               'output_items': set(), 'team_owner':team_owner}
                     self.channels[session_id] = channel
                 provider = self._build_provider(session, lambda raw: self._message(session_id, generation, raw))
                 channel['provider'] = provider
                 capabilities = provider.initialize()
+                if team_owner and service.team_wake_owner(session) != team_owner:
+                    # Initialization can take seconds. A paused team keeps its original wake reservation.
+                    self._close_channel(channel)
+                    return
                 if not capabilities.get('read_only_supported' if session['read_only'] else 'write'):
                     raise WorkError(capabilities.get('reason_code', 'EXECUTION_POLICY_UNSUPPORTED'), 422)
                 native_id = session['native_session_id']
@@ -271,7 +299,8 @@ class ExecutionRuntime:
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             reason = getattr(exc, 'reason_code', getattr(exc, 'code', 'SESSION_CONNECTION_FAILED'))
             with self.journal() as service:
-                service.session_state(session_id, 'UNCERTAIN' if channel and channel.get('create_dispatched') else 'UNAVAILABLE', reason)
+                state = 'UNCERTAIN' if channel and channel.get('create_dispatched') else 'UNAVAILABLE'
+                service.session_state(session_id, 'DISCONNECTED' if reason == 'TEAM_STOPPED' else state, reason)
             if channel:
                 self._close_channel(channel)
 
@@ -302,7 +331,7 @@ class ExecutionRuntime:
     @staticmethod
     def _prompt(snapshot):
         parts = ['Work requirement:\n' + snapshot['requirement']]
-        if snapshot['task']:
+        if snapshot['task'] and 'team' not in snapshot:
             parts.append('Selected task:\n' + snapshot['task']['title'] + '\n' + snapshot['task']['body'])
             for task in snapshot['task']['dependencies']:
                 parts.append('Dependency snapshot:\n' + task['title'] + '\n' + task['body'])
@@ -327,7 +356,11 @@ class ExecutionRuntime:
         progress = snapshot.get('shared_context', {}).get('progress')
         if progress:
             parts.append('Recorded work progress at dispatch preparation:\n' + encoded(progress))
-        parts.append('Current input:\n' + snapshot['input'])
+        if 'team' in snapshot:
+            from .team_protocol import prompt
+            parts.append(prompt(snapshot['team'],snapshot['input']))
+        else:
+            parts.append('Current input:\n' + snapshot['input'])
         return '\n\n'.join(parts)
 
     def _dispatch(self, session_id, run_id):
@@ -346,12 +379,11 @@ class ExecutionRuntime:
                     channel = self.channels.get(session_id)
                     if not channel or channel['generation'] != run['generation'] or not channel['provider']:
                         raise WorkError('SESSION_CONNECTION_LOST')
-                    channel['run_id'] = run_id
-                    channel['cancel_sent'] = False
-                    channel['output_items'].clear()
                     with service.db.transaction() as conn:
                         row = service.one('work_runs', run_id)
                         if row['state'] != 'QUEUED':
+                            return
+                        if 'team' in snapshot and service._plan_row(snapshot['team']['id'],row['work_id'])['state'] == 'HELD':
                             return
                         if snapshot.get('task'):
                             service.work.require_stage_active(conn, row['work_id'], snapshot['task']['id'])
@@ -359,20 +391,42 @@ class ExecutionRuntime:
                         service.verify_shared_context(row['work_id'], snapshot.get('shared_context'))
                         service.append(conn, run_id, 'DISPATCH_INTENT', {'generation': channel['generation']})
                         conn.execute("UPDATE work_runs SET state='DISPATCHING',dispatch_state='SENDING',reason_code='RUN_DISPATCHING',revision=revision+1 WHERE id=?", (run_id,))
+                    channel['run_id'] = run_id
+                    channel['streaming'] = None
+                    channel['cancel_sent'] = False
+                    channel['output_items'].clear()
+                    channel['pending_terminal'].clear()
+                    # Wait for the provider acknowledgement before binding an early callback.
+                    channel['match_turn'] = 'team' in snapshot and session['provider'] == 'CODEX'
+                    channel['awaiting_turn'] = [] if channel['match_turn'] else None
+                    channel['awaiting_bytes'] = 0
                 result = channel['provider'].start_turn(session['native_session_id'], self._prompt(snapshot),
                     cwd=snapshot['identity']['binding']['root'], read_only=bool(session['read_only']))
-                with self.lock, service.db.transaction() as conn:
-                    current = service.one('work_runs', run_id)
-                    if current['state'] in TERMINAL or current['state'] == 'FINALIZING':
-                        return
+                with self.lock:
                     turn_id = result.get('native_turn_id')
-                    service.append(conn, run_id, 'DISPATCH_ACCEPTED', {'native_turn_id': turn_id})
-                    conn.execute("UPDATE work_runs SET native_turn_id=COALESCE(native_turn_id,?),dispatch_state='ACCEPTED',state=CASE WHEN state='DISPATCHING' THEN 'RUNNING' ELSE state END,reason_code='RUN_ACCEPTED',revision=revision+1 WHERE id=?", (turn_id, run_id))
-                if result.get('status') in {'completed', 'interrupted', 'failed'}:
-                    self._terminal(channel, result)
-                for event in channel['pending_terminal']:
-                    self._event(channel, event)
-                channel['pending_terminal'].clear()
+                    with service.db.transaction() as conn:
+                        current = service.one('work_runs', run_id)
+                        if (current['state'] in (*TERMINAL, 'FINALIZING', 'UNCERTAIN')
+                                or channel['run_id'] != run_id):
+                            return
+                        if channel['match_turn'] and (not turn_id or conn.execute(
+                                "SELECT 1 FROM work_runs WHERE session_id=? AND native_turn_id=? AND id<>?",
+                                (session_id, turn_id, run_id)).fetchone()):
+                            raise WorkError('TEAM_CHECKPOINT_INCOMPLETE')
+                        service.append(conn, run_id, 'DISPATCH_ACCEPTED', {'native_turn_id': turn_id})
+                        conn.execute("UPDATE work_runs SET native_turn_id=COALESCE(native_turn_id,?),dispatch_state='ACCEPTED',state=CASE WHEN state='DISPATCHING' THEN 'RUNNING' ELSE state END,reason_code='RUN_ACCEPTED',revision=revision+1 WHERE id=?", (turn_id, run_id))
+                    pending = channel['awaiting_turn'] or []
+                    channel['awaiting_turn'] = None
+                    if turn_id:
+                        channel['streaming'] = (run_id, turn_id)
+                    for event in pending:
+                        if event.get('native_turn_id') == turn_id:
+                            self._event(channel, event)
+                    if result.get('status') in {'completed', 'interrupted', 'failed'}:
+                        self._terminal(channel, result)
+                    for event in channel['pending_terminal']:
+                        self._event(channel, event)
+                    channel['pending_terminal'].clear()
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             with self.journal() as service:
                 row = service.one('work_runs', run_id)
@@ -405,6 +459,22 @@ class ExecutionRuntime:
             return
         if kind.endswith('.replayed') or payload.get('replay') is True:
             return
+        if channel.get('match_turn') and kind != 'connection.failed':
+            if not event.get('native_turn_id') or event.get('native_session_id') != channel.get('native_session_id'):
+                return
+            awaiting = channel.get('awaiting_turn')
+            if awaiting is not None:
+                channel['awaiting_bytes'] += len(encoded(event).encode('utf-8'))
+                if len(awaiting) >= 2048 or channel['awaiting_bytes'] > 2 * 1024 * 1024:
+                    raise WorkError('TEAM_CHECKPOINT_INCOMPLETE')
+                awaiting.append(event)
+                return
+        # A Codex burst can deliver hundreds of small deltas between two ticks.
+        # The channel lock and the acknowledged turn identify them. Revalidate the
+        # journal once per batch, instead of opening SQLite for every token.
+        if kind == 'output.delta' and channel.get('streaming') == (run_id, event.get('native_turn_id')):
+            self._buffer_text(channel, payload)
+            return
         with self.journal() as service:
             run = service.one('work_runs', run_id)
             if run['state'] in TERMINAL or run['state'] in {'FINALIZING', 'UNCERTAIN'}:
@@ -430,18 +500,8 @@ class ExecutionRuntime:
                         service.append(conn, run_id, 'DISPATCH_ACCEPTED', {'native_turn_id': None})
                         conn.execute("UPDATE work_runs SET dispatch_state='ACCEPTED',state='RUNNING',reason_code='RUN_ACCEPTED',revision=revision+1,updated_at=? WHERE id=? AND state='DISPATCHING'",
                                      (now(), run_id))
-                text = payload.get('text', payload.get('delta', ''))
-                if not isinstance(text, str) or not text:
-                    return
-                item = payload.get('item_id')
-                if channel['text_item'] != item or channel['text_bytes'] + len(text.encode()) > 128 * 1024:
-                    self._flush(channel)
-                if not channel['text']:
-                    channel['text_at'] = now()
-                channel['text'].append(text)
-                channel['text_bytes'] += len(text.encode())
-                channel['text_item'] = item
-                channel['output_items'].add(item)
+                    channel['streaming'] = (run_id, None)
+                self._buffer_text(channel, payload)
                 return
             self._flush(channel)
             if kind in {'approval.requested', 'input.requested'}:
@@ -449,9 +509,12 @@ class ExecutionRuntime:
                 event_type = 'APPROVAL' if kind == 'approval.requested' else 'QUESTION'
                 payload = {**payload, 'generation': channel['generation'], 'native_request_id': event.get('native_request_id')}
                 with service.db.transaction() as conn:
-                    service.append(conn, run_id, event_type, payload, action_ref=action_ref)
-                    conn.execute('UPDATE work_runs SET state=?,revision=revision+1,reason_code=? WHERE id=?',
-                                 ('WAITING_APPROVAL' if event_type == 'APPROVAL' else 'WAITING_INPUT', 'RUN_' + event_type + '_REQUIRED', run_id))
+                    changed = conn.execute("""UPDATE work_runs SET state=?,revision=revision+1,reason_code=?
+                        WHERE id=? AND state IN ('DISPATCHING','RUNNING','WAITING_APPROVAL','WAITING_INPUT')""",
+                        ('WAITING_APPROVAL' if event_type == 'APPROVAL' else 'WAITING_INPUT',
+                         'RUN_' + event_type + '_REQUIRED', run_id))
+                    if changed.rowcount:
+                        service.append(conn, run_id, event_type, payload, action_ref=action_ref)
             elif kind == 'connection.failed':
                 self._fail_run(run_id, 'UNCERTAIN', payload.get('reason_code', 'SESSION_CONNECTION_LOST'))
             elif kind == 'output.completed':
@@ -462,15 +525,37 @@ class ExecutionRuntime:
                 with service.db.transaction() as conn:
                     service.append(conn, run_id, 'TOOL' if kind.startswith('tool.') else 'STATUS', {'kind': kind, **payload})
 
+    def _buffer_text(self, channel, payload):
+        text = payload.get('text', payload.get('delta', ''))
+        if not isinstance(text, str) or not text:
+            return
+        item = payload.get('item_id')
+        size = len(text.encode())
+        if (channel['text_item'] != item or channel.get('text_run') != channel['run_id']
+                or channel['text_bytes'] + size > 128 * 1024):
+            self._flush(channel)
+        if not channel['text']:
+            channel['text_at'] = now()
+            channel['text_run'] = channel['run_id']
+        channel['text'].append(text)
+        channel['text_bytes'] += size
+        channel['text_item'] = item
+        channel['output_items'].add(item)
+
     def _flush(self, channel):
         if not channel['text']:
             return
         text = ''.join(channel['text'])
+        run_id = channel['text_run']
         with self.journal() as service, service.db.transaction() as conn:
-            service.append(conn, channel['run_id'], 'TEXT', {'text': text, 'item_id': channel['text_item']}, observed_at=channel['text_at'])
+            current = conn.execute("SELECT state,generation FROM work_runs WHERE id=?", (run_id,)).fetchone()
+            if (current and current[1] == channel['generation']
+                    and current[0] in ('DISPATCHING','RUNNING','CANCELLING','WAITING_APPROVAL','WAITING_INPUT')):
+                service.append(conn, run_id, 'TEXT', {'text': text, 'item_id': channel['text_item']}, observed_at=channel['text_at'])
         channel['text'], channel['text_bytes'], channel['text_item'], channel['text_at'] = [], 0, None, None
 
     def _terminal(self, channel, result):
+        channel['streaming'] = None
         self._flush(channel)
         run_id = channel['run_id']
         with self.journal() as service, service.db.transaction() as conn:
@@ -575,7 +660,7 @@ class ExecutionRuntime:
     def _cancel(self, session_id, run_id):
         with self.lock:
             channel = self.channels.get(session_id)
-            if channel and channel['cancel_sent']:
+            if channel and channel['run_id'] == run_id and channel['cancel_sent']:
                 return
         with self.journal() as service:
             run = service.one('work_runs', run_id)
@@ -601,6 +686,8 @@ class ExecutionRuntime:
     def send_response(self, session_id, run_id, command):
         try:
             with self.service() as service:
+                if service.one('work_runs', run_id)['state'] not in ('WAITING_APPROVAL', 'WAITING_INPUT'):
+                    return
                 session = service.one('work_sessions', session_id)
                 self._validate_selection(service, session)
                 row = service.conn.execute('SELECT payload_json FROM work_run_events WHERE run_id=? AND seq=? AND action_ref=?', (run_id, command.event_seq, command.action_ref)).fetchone()
@@ -610,6 +697,10 @@ class ExecutionRuntime:
                     if not channel or channel['generation'] != action['generation'] or channel['run_id'] != run_id:
                         raise WorkError('RUN_ACTION_CONNECTION_EXPIRED')
                 with service.db.transaction() as conn:
+                    # A stop can commit after RESPONSE_INTENT, before the asynchronous provider call.
+                    current = service.one('work_runs', run_id)
+                    if current['state'] not in ('WAITING_APPROVAL', 'WAITING_INPUT') or current['session_id'] != session_id:
+                        return
                     if conn.execute("SELECT 1 FROM work_run_events WHERE run_id=? AND type='RESPONSE_DISPATCH_INTENT' AND json_extract(payload_json,'$.action_ref')=?", (run_id, command.action_ref)).fetchone():
                         return
                     service.append(conn, run_id, 'RESPONSE_DISPATCH_INTENT', {'action_ref': command.action_ref})
@@ -630,21 +721,31 @@ class ExecutionRuntime:
         for channel in channels:
             if not channel['provider']:
                 continue
+            owner = channel.get('team_owner')
+            if owner and not channel.get('run_id') and channel.get('native_session_id'):
+                with self.journal() as service:
+                    released = service.release_team_session(channel['session_id'],channel['generation'],owner)
+                if released:
+                    self._close_channel(channel)
+                    continue
             try:
                 identity = json.loads(channel['session']['identity_json'])
                 with self.domains._lock:
                     source, _ = self.domains._bound(identity['binding'])
-                if not source['connected'] or not channel['provider'].rpc.alive:
+                if not source['connected']:
                     raise WorkError('SESSION_CONNECTION_LOST')
-            except (OSError, RuntimeError, ValueError):
+                if not channel['provider'].rpc.alive:
+                    raise WorkError(getattr(channel['provider'].rpc, 'failure_reason', None) or 'SESSION_CONNECTION_LOST')
+            except (OSError, RuntimeError, ValueError) as error:
+                reason = getattr(error, 'code', 'SESSION_CONNECTION_LOST')
                 with self.lock:
                     # Preserve already observed output before retiring the channel.
                     # If persistence fails, leave it attached for the next tick.
                     self._flush(channel)
                     if channel['run_id']:
-                        self._fail_run(channel['run_id'], 'UNCERTAIN', 'SESSION_CONNECTION_LOST')
+                        self._fail_run(channel['run_id'], 'UNCERTAIN', reason)
                 with self.journal() as service:
-                    service.session_state(channel['session_id'], 'DISCONNECTED', 'SESSION_CONNECTION_LOST')
+                    service.session_state(channel['session_id'], 'DISCONNECTED', reason)
                 self._close_channel(channel)
 
     def _close_channel(self, channel):

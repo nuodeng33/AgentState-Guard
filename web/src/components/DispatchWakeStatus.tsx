@@ -13,6 +13,8 @@ export function wakeLabel(kind: WakeKind, zh: boolean) {
 export function dispatchFailure(code: string | null | undefined, zh: boolean) {
   if (!code) return '';
   const reasons: Record<string, [string, string]> = {
+    TEAM_MEMBER_RESERVED: ['This agent is reserved by a team. Check team progress instead.', '该会话正参与自主协作，请查看团队进度。'],
+    SESSION_ON_DEMAND: ['Starts on first dispatch.', '首次派工时启动。'],
     DSH_TEXT_PROFILE_UNVERIFIED: ['This DSH installation did not pass the text-only profile check.', '此 DSH 安装未通过纯文本执行配置核验。'],
     DSH_TEXT_REVIEW_ONLY: ['DSH accepts new, read-only text review sessions.', 'DSH 仅支持新的只读文本复核会话。'],
     DSH_NATIVE_CREDENTIALS_UNAVAILABLE: ['Sign in to the local DSH application, then retry.', '请在本机 DSH 中检查账户登录后重试。'],

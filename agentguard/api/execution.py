@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
@@ -21,6 +22,7 @@ from agentguard.execution.models import (
     RespondRun,
     SessionMutation,
     StartRun,
+    StartTeam,
     WorkSharing,
 )
 from agentguard.execution.service import TERMINAL
@@ -37,12 +39,15 @@ from agentguard.work.service import WorkError
 def execution_router(runtime, planner=lambda: None):
     root = APIRouter(prefix='/api/v1/works/{work_id}')
     router = APIRouter(prefix='/sessions')
+    journal_reads = {'sessions', 'session', 'run', 'runs', 'events', 'team_status',
+                     'execution_summary', 'stage_plan', 'context_sharing'}
 
     def invoke(method, *args, write=False, **kwargs):
         try:
             if write and not runtime.accepting:
                 raise WorkError('EXECUTION_RUNTIME_UNAVAILABLE', 503)
-            with runtime.service() as service:
+            # Polling the timeline does not need a second database connection for file protection.
+            with (runtime.journal() if not write and method in journal_reads else runtime.service()) as service:
                 result = getattr(service, method)(*args, **kwargs)
             if write:
                 runtime.notify()
@@ -63,6 +68,21 @@ def execution_router(runtime, planner=lambda: None):
     @root.get('/stage-plan')
     def stage_plan(work_id: UUID):
         return invoke('stage_plan',str(work_id))
+
+    @root.get('/team')
+    def team_status(work_id: UUID):
+        result = invoke('team_status', str(work_id))
+        if isinstance(result, dict) and result.get('team') and result['team']['state'] == 'ACTIVE' and runtime.awaiting_discovery():
+            result['team']['reason_code'] = 'TEAM_WAITING_DISCOVERY'
+        return result
+
+    @root.post('/team', status_code=201)
+    def start_team(work_id: UUID, command: StartTeam):
+        return invoke('start_team', str(work_id), command, write=True)
+
+    @root.post('/team/{team_id}/{action}')
+    def team_action(work_id: UUID, team_id: UUID, action: Literal['pause','resume','stop'], command: SessionMutation):
+        return invoke('team_action', str(work_id), str(team_id), action, command, write=True)
 
     @root.post('/stage-plan',status_code=201)
     def authorize_stages(work_id: UUID, command: AuthorizeStages):

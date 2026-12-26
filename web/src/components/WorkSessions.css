@@ -9,7 +9,7 @@
 .work-sessions small { font-size: 11px; color: var(--text-2); line-height: 1.45; overflow-wrap: anywhere; }
 .work-sessions code { font-size: 12px; overflow-wrap: anywhere; }
 .work-sessions label { display: grid; gap: 5px; margin: 10px 0; }
-.work-sessions select, .work-sessions textarea, .work-run-question input { width: 100%; min-width: 0; background: var(--bg-surface-1); color: var(--text-1); border: 1px solid var(--border-2); border-radius: 4px; padding: 7px 8px; font-size: 13px; }
+.work-sessions select, .work-sessions textarea, .work-session-create input[type=text], .work-run-question input { width: 100%; min-width: 0; background: var(--bg-surface-1); color: var(--text-1); border: 1px solid var(--border-2); border-radius: 4px; padding: 7px 8px; font-size: 13px; }
 .work-sessions select { height: 36px; text-overflow: ellipsis; }
 .work-sessions textarea { resize: vertical; max-height: 240px; }
 .work-sessions button { white-space: normal; overflow-wrap: anywhere; }

@@ -139,6 +139,32 @@ describe('work session management', () => {
     await waitFor(() => expect(post.mock.calls.some(([path]) => path.endsWith('/sessions'))).toBe(true));
   });
 
+  it('creates a named work-wide team member without an eager provider launch',async()=>{
+    const {props,get,post}=fixture();
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.includes('/discovery/applications'))return {has_more:false,items:[{
+        id:'dsh',provider:'DEEPSEEK_HARNESS',source_id:'local',path:'C:/DeepSeek Harness.exe',
+        status:'AVAILABLE',managed_execution:{state:'CANDIDATE'},
+      }]};
+      return original(path);
+    });
+    render(<WorkSessions {...props} setup={{forTeam:true}}/>);
+    await screen.findByRole('option',{name:/DeepSeek Harness.*Text review/});
+    fireEvent.change(screen.getByLabelText('Agent name (optional)'),{target:{value:'Mix review'}});
+    fireEvent.change(screen.getByLabelText('Application'),{target:{value:'dsh'}});
+    await screen.findByText(/local DSH account/);
+    expect((screen.getByLabelText('Start on first dispatch') as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText('Task (optional)')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Protected directory'),{target:{value:'scope'}});
+    fireEvent.click(screen.getByLabelText('Allow ASG to manage this session'));
+    fireEvent.click(screen.getByRole('button',{name:'Create'}));
+    await waitFor(()=>expect(post).toHaveBeenCalledWith('/api/v1/works/work-a/sessions',
+      expect.objectContaining({nickname:'Mix review',defer_start:true,application_id:'dsh',task_id:null,mode:'NEW'})));
+    expect(post).toHaveBeenCalledOnce();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+
   it('uses an isolated, fixed, read-only session for a verified DSH installation', async()=>{
     const {props,get,post}=fixture(); const original=get.getMockImplementation()!;
     get.mockImplementation(async path=>{

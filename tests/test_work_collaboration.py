@@ -34,7 +34,7 @@ def test_historical_and_current_context_are_local_to_work(setup, monkeypatch):
         args = ContextPreview(requirement_version=2, input="Earlier candidate")
         assert service.shared_context(work_id, args)["status"] == "OFF"
         set_sharing(service, work_id, True)
-        def score(texts, query):
+        def score(texts, query, **_):
             assert not any("PRIVATE OTHER WORK" in text for text in texts)
             return [0.99 if "Earlier candidate" in text else 0.8 for text in texts]
         monkeypatch.setattr(retrieval, "_similarities", score)
@@ -43,7 +43,7 @@ def test_historical_and_current_context_are_local_to_work(setup, monkeypatch):
         assert found['historical'] and found['requirement_version'] == 1 and found['ref']['version'] == 1
         assert found['body'] == 'Earlier candidate'
         assert value['progress'] == []
-        def unavailable(texts, query):
+        def unavailable(texts, query, **_):
             raise ImportError('private loader error')
         monkeypatch.setattr(retrieval, "_similarities", unavailable)
         degraded = service.shared_context(work_id, args)
@@ -54,7 +54,7 @@ def test_historical_and_current_context_are_local_to_work(setup, monkeypatch):
 def test_revoked_grant_cannot_send_a_prepared_run_even_after_reenable(setup, monkeypatch):
     session = ready_session(setup)
     runtime, work_id = setup['runtime'], setup['work_id']
-    monkeypatch.setattr(retrieval, '_similarities', lambda texts, query: [1.0] * len(texts))
+    monkeypatch.setattr(retrieval, '_similarities', lambda texts, query, **_: [1.0] * len(texts))
     with runtime.service() as service:
         set_sharing(service, work_id, True)
         command = StartRun(request_id=uuid4(), expected_revision=session['revision'], requirement_version=1, input='Review the brief')
@@ -81,7 +81,7 @@ def test_preview_is_a_work_local_read_and_requires_current_requirement(setup, mo
     with runtime.service() as service:
         other = service.work.create(CreateWork(request_id=uuid4(), title='Foreign', owner='Owner', requirement='PRIVATE'))
         set_sharing(service, work_id, True)
-    monkeypatch.setattr(retrieval, '_similarities', lambda texts, query: [1.0] * len(texts))
+    monkeypatch.setattr(retrieval, '_similarities', lambda texts, query, **_: [1.0] * len(texts))
     app = FastAPI()
     app.include_router(execution_router(runtime))
     with TestClient(app) as client:
@@ -105,7 +105,7 @@ def test_shared_progress_uses_recorded_states_without_prompts(setup, monkeypatch
         command = StartRun(request_id=uuid4(), expected_revision=session['revision'], requirement_version=1, input='Private dispatch wording')
         run = service.start_run(work_id, session['id'], command)
         set_sharing(service, work_id, True)
-        monkeypatch.setattr(retrieval, '_similarities', lambda texts, query: [1.0] * len(texts))
+        monkeypatch.setattr(retrieval, '_similarities', lambda texts, query, **_: [1.0] * len(texts))
         progress = service.shared_context(work_id, ContextPreview(input='Progress', requirement_version=1))['progress']
         assert len(progress) == 1 and progress[0]['run_id'] == run['run_id'] and progress[0]['state'] == 'QUEUED'
         assert 'Private dispatch wording' not in json.dumps(progress)
@@ -124,7 +124,7 @@ def test_pending_retrieval_stays_frozen_and_revoked_grant_holds_it(setup, monkey
     from tests.test_pending_instructions import boot, pending_read, queue, wait_for
 
     session, predecessor, providers = boot(setup)
-    monkeypatch.setattr(retrieval, '_similarities', lambda texts, query: [1.0] * len(texts))
+    monkeypatch.setattr(retrieval, '_similarities', lambda texts, query, **_: [1.0] * len(texts))
     runtime, work_id = setup['runtime'], setup['work_id']
     with runtime.service() as service:
         set_sharing(service, work_id, True)

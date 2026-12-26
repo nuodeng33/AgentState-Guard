@@ -62,9 +62,10 @@ def reject_sensitive(value):
 
 from .pending import PendingInstructionMixin
 from .stage_plans import StagePlanMixin
+from .teams import TeamMixin
 
 
-class ExecutionService(PendingInstructionMixin, StagePlanMixin):
+class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
     def __init__(self, database, domains, catalog=None, protection=None):
         self.db, self.conn, self.domains = database, database._conn, domains
         self.work, self.catalog, self.protection = WorkService(database), catalog, protection
@@ -149,6 +150,9 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
         if previous is not None:
             return previous
         selected = self.validate_selection(command.application_id, command.store_id, command.scope_id)
+        if command.defer_start and (command.mode != 'NEW' or command.task_id or
+                                    selected['provider'] not in {'CODEX', 'DEEPSEEK_HARNESS'}):
+            raise WorkError('DEFERRED_SESSION_REQUIRES_NEW_MEMBER', 422)
         if selected['provider'] == 'DEEPSEEK_HARNESS' and (
                 not command.read_only or command.mode != 'NEW' or command.binding_id is not None):
             raise WorkError('DSH_TEXT_REVIEW_ONLY', 422)
@@ -174,19 +178,26 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
             task_id = str(command.task_id) if command.task_id else None
             if task_id and not conn.execute('SELECT 1 FROM work_tasks WHERE work_id=? AND id=?', (work_id, task_id)).fetchone():
                 raise WorkError('WORK_TASK_NOT_FOUND', 404)
+            if task_id:
+                self.work.require_manual_task(conn, task_id)
             if conn.execute("SELECT COUNT(*) FROM work_sessions WHERE state <> 'ARCHIVED'").fetchone()[0] >= 64:
                 raise WorkError('SESSION_LIMIT', 422)
             session_id = str(uuid4())
             authorization = {'consent': True, 'mode': command.mode, 'read_only': command.read_only,
                              'identity_digest': digest(selected['identity']), 'request_id': str(command.request_id),
                              'approved_at': timestamp}
+            state, reason = 'CONNECTING', 'SESSION_CONNECTION_QUEUED'
+            if command.defer_start:
+                authorization['on_demand'] = True
+                state, reason = 'DISCONNECTED', 'SESSION_ON_DEMAND'
             try:
                 conn.execute('''INSERT INTO work_sessions(id,work_id,task_id,source_id,application_id,store_id,scope_id,provider,
-                    binding_id,native_session_id,mode,read_only,identity_json,authorization_json,state,reason_code,created_at,updated_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'CONNECTING','SESSION_CONNECTION_QUEUED',?,?)''',
+                    binding_id,native_session_id,mode,read_only,identity_json,authorization_json,state,reason_code,created_at,updated_at,nickname)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     (session_id, work_id, task_id, selected['source_id'], command.application_id, command.store_id,
                      command.scope_id, selected['provider'], command.binding_id, native_id if command.mode == 'CONTINUE' else None,
-                     command.mode, int(command.read_only), encoded(selected['identity']), encoded(authorization), timestamp, timestamp))
+                     command.mode, int(command.read_only), encoded(selected['identity']), encoded(authorization),
+                     state, reason, timestamp, timestamp, command.nickname.strip()))
             except sqlite3.IntegrityError as exc:
                 raise WorkError('SESSION_ALREADY_MANAGED') from exc
             conn.execute("INSERT OR IGNORE INTO protection_work_links VALUES (?,'scope',?,?,'USER_SELECTED_EXECUTION',?)",
@@ -194,7 +205,7 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
             self.ledger(conn, session_id, EventType.SESSION_CREATED, 'MANAGED_INTENT', work_id=work_id,
                         scope_id=command.scope_id, agent_kind=selected['provider'], authorization_digest=digest(authorization))
             return {**self.work._bump(conn, work_id, timestamp), 'session_id': session_id,
-                    'state': 'CONNECTING', 'session_revision': 1}
+                    'state': state, 'session_revision': 1}
         return self.work._command('session-create', work_id, command, apply)
 
     def session(self, work_id, session_id):
@@ -206,12 +217,15 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
         if row['state'] == 'READY' and capabilities.get('send'):
             return {'state': 'READY'}
         unavailable = {'state': 'UNAVAILABLE', 'reason_code': row['reason_code']}
-        if row['state'] != 'DISCONNECTED' or not row['native_session_id'] or not row['binding_id']:
+        if row['state'] != 'DISCONNECTED':
             return unavailable
         identity = json.loads(row['identity_json'])
         authorization = json.loads(row['authorization_json'])
         kind = identity['binding']['kind']
-        if (kind not in {'WSL', 'NATIVE'} or not capabilities.get('send')
+        deferred = self._deferred_session(row)
+        if not deferred and not (row['native_session_id'] and row['binding_id'] and capabilities.get('send')):
+            return unavailable
+        if (kind not in {'WSL', 'NATIVE'}
                 or authorization.get('consent') is not True or authorization.get('identity_digest') != digest(identity)
                 or authorization.get('read_only') != bool(row['read_only'])):
             return unavailable
@@ -223,6 +237,11 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
         ).fetchone():
             return {'state': 'UNAVAILABLE', 'reason_code': 'SESSION_RECONCILIATION_REQUIRED'}
         return {'state': 'CAN_START', 'source_kind': kind}
+
+    @staticmethod
+    def _deferred_session(row):
+        return (not row['native_session_id'] and not row['binding_id'] and row['mode'] == 'NEW'
+                and json.loads(row['authorization_json']).get('on_demand') is True)
 
     def _session_public(self, row):
         row['dispatch_readiness'] = self.dispatch_readiness(row)
@@ -247,6 +266,13 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
             session = self.one('work_sessions', session_id)
             if session['state'] == 'ARCHIVED':
                 raise WorkError('SESSION_ARCHIVED')
+            if session['native_session_id'] and session['mode'] == 'CONTINUE' and session['native_session_id'] != native_id:
+                raise WorkError('EXECUTION_PROVIDER_SESSION_ID_MISMATCH')
+            self.require_distinct_session(session, native_id)
+            if self._deferred_session(session):
+                conn.execute("""UPDATE work_team_members SET native_id=? WHERE session_id=? AND native_id IS NULL
+                    AND plan_id IN (SELECT id FROM work_stage_plans WHERE state IN ('ACTIVE','HELD'))""",
+                    (native_id,session_id))
             record_sessions_value = {'status': 'AVAILABLE', 'store_id': session['store_id'],
                      'provider': session['provider'], 'sessions': [{'session_id': native_id,
                      'provider': session['provider'], 'cwd': json.loads(session['identity_json'])['binding']['root'],
@@ -275,6 +301,7 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
             if archive and conn.execute('SELECT 1 FROM work_runs WHERE session_id=? AND state IN (' + ','.join('?' * len(ACTIVE)) + ')', (session_id, *ACTIVE)).fetchone():
                 raise WorkError('SESSION_BUSY')
             if archive:
+                self.ensure_session_free(session_id)
                 self._stop_pending_and_descendants(conn, session_id, '', timestamp)
             conn.execute('UPDATE work_sessions SET nickname=?,state=?,reason_code=?,revision=revision+1,updated_at=? WHERE id=?',
                          (row['nickname'] if archive else command.nickname, 'ARCHIVED' if archive else row['state'],
@@ -300,13 +327,21 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
                 raise WorkError('SESSION_REVISION_CONFLICT')
             authorization = {'consent': True, 'identity_digest': digest(selected['identity']),
                              'read_only': bool(row['read_only']), 'approved_at': timestamp, 'request_id': str(command.request_id)}
+            team = self.reserved_team(session_id)
+            if team:
+                if team[1] != 'HELD' or team[2] in {'TEAM_PAUSED', 'TEAM_ROUND_LIMIT'}:
+                    raise WorkError('TEAM_MEMBER_RESERVED')
+                self._check_team_member(team[0], current)
+                # Restore the same authorization for recovery, including the pinned deferred registration.
+                authorization = json.loads(current['authorization_json'])
+                authorization['identity_digest'] = digest(selected['identity'])
             conn.execute("UPDATE work_sessions SET state='CONNECTING',reason_code='SESSION_CONNECTION_QUEUED',mode=?,identity_json=?,authorization_json=?,revision=revision+1,updated_at=? WHERE id=?",
                          ('CONTINUE' if row['native_session_id'] else 'NEW', encoded(selected['identity']), encoded(authorization), timestamp, session_id))
             self.ledger(conn, session_id, EventType.USER_APPROVED, 'MANAGED_RECONNECT', work_id=work_id, authorization_digest=digest(authorization))
             return {'session_id': session_id, 'revision': row['revision'] + 1, 'state': 'CONNECTING'}
         return self.work._command('session-connect', [work_id, session_id], command, apply)
 
-    def prepare_dispatch(self, work_id, session_id, command):
+    def prepare_dispatch(self, work_id, session_id, command, *, plan_step=None):
         target = [work_id, session_id]
         # The derived receipt reserves one reconnect for the original immutable dispatch.
         wake = command.model_copy(update={'request_id': uuid5(command.request_id, 'wake-session')})
@@ -325,9 +360,20 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
                 raise WorkError('WORK_REQUIREMENT_CHANGED')
             if self.dispatch_readiness(current)['state'] != 'CAN_START':
                 raise WorkError('SESSION_RECONCILIATION_REQUIRED')
-            conn.execute("""UPDATE work_sessions SET state='CONNECTING', mode='CONTINUE', reason_code='SESSION_WAKE_REQUESTED',
-                revision=revision+1, updated_at=? WHERE id=?""", (timestamp, session_id))
-            self.ledger(conn, session_id, EventType.USER_APPROVED, 'DISPATCH_WAKE', work_id=work_id,
+            wake_reason = 'SESSION_WAKE_REQUESTED'
+            if plan_step:
+                _, step, _ = self._stage_guard(work_id, *plan_step)
+                if step['state'] != 'STARTING' or step['session_id'] != session_id or step['request_id'] != str(command.request_id):
+                    raise WorkError('STAGE_PLAN_INPUT_CHANGED')
+                if self._team_data(plan_step[0]):
+                    wake_reason = 'TEAM_WAKE_REQUESTED'
+            else:
+                self.ensure_session_free(session_id)
+            mode = 'NEW' if self._deferred_session(current) else 'CONTINUE'
+            conn.execute("""UPDATE work_sessions SET state='CONNECTING', mode=?, reason_code=?,
+                revision=revision+1, updated_at=? WHERE id=?""", (mode,wake_reason,timestamp,session_id))
+            self.ledger(conn, session_id, EventType.POLICY_EVALUATED if wake_reason=='TEAM_WAKE_REQUESTED' else EventType.USER_APPROVED,
+                        'TEAM_DISPATCH_WAKE' if wake_reason=='TEAM_WAKE_REQUESTED' else 'DISPATCH_WAKE', work_id=work_id,
                         request_id=str(command.request_id), source_id=current['source_id'])
             return {'ready_revision': current['revision'] + 2}
         return self.work._command('dispatch-wake', target, wake, apply)
@@ -358,14 +404,16 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
 
     def set_sharing(self, work_id, command):
         def apply(conn, timestamp):
+            from agentguard.work.vector_index import purge_work_vectors
             self.work._work(conn, work_id, command.expected_revision)
             conn.execute('''INSERT INTO work_context_sharing VALUES (?,?,?)
                          ON CONFLICT(work_id) DO UPDATE SET enabled=excluded.enabled,grant_revision=excluded.grant_revision''',
                          (work_id, command.enabled, command.expected_revision + 1))
+            purge_work_vectors(conn, work_id)
             return {**self.work._bump(conn, work_id, timestamp), 'enabled': command.enabled}
         return self.work._command('work-context-sharing', work_id, command, apply)
 
-    def shared_context(self, work_id, command):
+    def shared_context(self, work_id, command, *, team_id=None):
         grant = self.context_sharing(work_id)
         if not grant['enabled']:
             return {'status': 'OFF', 'items': [], 'progress': []}
@@ -373,7 +421,15 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
         if self.work._work(self.conn, work_id)['requirement_version'] != command.requirement_version:
             raise WorkError('WORK_REQUIREMENT_CHANGED')
         from agentguard.work.retrieval import retrieve
-        result = retrieve(self.conn, work_id, command.input, command.requirement_version, command.context_refs)
+        query = command.input
+        if team_id:
+            plan = self._plan_row(team_id, work_id)
+            team = self._team_data(team_id)
+            if not team or plan['state'] != 'ACTIVE':
+                raise WorkError('TEAM_NOT_FOUND',404)
+            query = '\n'.join([team['goal'][:600],team['criteria'][:400],query[:800]])
+        result = retrieve(self.conn, work_id, query, command.requirement_version, command.context_refs,
+                          team_id=team_id, grant_revision=grant['grant_revision'])
         current_grant = self.context_sharing(work_id)
         if current_grant != grant:
             raise WorkError('WORK_CONTEXT_GRANT_CHANGED')
@@ -437,7 +493,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
         elif self.conn.execute("SELECT 1 FROM work_pending_instructions WHERE session_id=? AND state IN ('PENDING','HELD')", (session_id,)).fetchone():
             raise WorkError('PENDING_INSTRUCTION_SLOT_OCCUPIED')
         if _pending_id is None:
-            shared = self.shared_context(work_id, command)
+            team_id = _plan_step[0] if _plan_step and self._team_data(_plan_step[0]) else None
+            shared = self.shared_context(work_id, command, team_id=team_id)
         else:
             frozen = json.loads(self._pending_row(_pending_id)['snapshot_json'])
             shared = frozen.get('shared_context', {'status': 'OFF', 'items': []})
@@ -458,6 +515,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
             def apply(conn, timestamp):
                 work = self.work._work(conn, work_id)
                 row = self.one('work_sessions', session_id, work_id)
+                if not _plan_step:
+                    self.ensure_session_free(session_id)
                 if row['revision'] != (_ready_revision or command.expected_revision) or row['state'] != 'READY':
                     raise WorkError('SESSION_REVISION_CONFLICT')
                 if work['requirement_version'] != command.requirement_version:
@@ -499,7 +558,10 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
                             'context': contexts, 'identity': json.loads(row['identity_json']),
                             'authorization': json.loads(row['authorization_json'])}
                 if _plan_step:
-                    snapshot['stage_plan'] = self.stage_handoff(conn,work_id,*_plan_step,share=shared['status'] != 'OFF')
+                    team_input = self.team_input(*_plan_step)
+                    if team_input:
+                        snapshot['team'] = team_input
+                    snapshot['stage_plan'] = self.stage_handoff(conn,work_id,*_plan_step,share=not team_input and shared['status'] != 'OFF')
                 self.verify_shared_context(work_id, shared)
                 if shared['status'] != 'OFF':
                     snapshot['shared_context'] = shared
@@ -526,7 +588,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
                 for version_id in [scope['latest_id'], *context_versions]:
                     conn.execute("INSERT OR IGNORE INTO protection_version_dependencies VALUES ('run',?,?)", (run_id, version_id))
                 self.append(conn, run_id, 'INPUT', {'input': command.input, 'input_digest': digest(snapshot)})
-                self.ledger(conn, run_id, EventType.USER_APPROVED, 'RUN_AUTHORIZED', work_id=work_id,
+                self.ledger(conn, run_id, EventType.POLICY_EVALUATED if 'team' in snapshot else EventType.USER_APPROVED,
+                            'TEAM_STEP_DISPATCH' if 'team' in snapshot else 'RUN_AUTHORIZED', work_id=work_id,
                             session_id=session_id, scope_id=row['scope_id'], input_digest=digest(snapshot), baseline_id=scope['latest_id'])
                 if _pending_id is not None:
                     if conn.execute("UPDATE work_pending_instructions SET state='PROMOTED',reason_code='PENDING_PROMOTED',promoted_run_id=?,revision=revision+1,updated_at=? WHERE id=? AND state='PENDING'", (run_id, timestamp, _pending_id)).rowcount != 1:
@@ -575,12 +638,12 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
             work = self.work._work(conn, work_id)
             ranked = '''WITH ranked AS (
                 SELECT r.id,r.session_id,r.state,r.requirement_version,r.updated_at,s.provider,
-                       COALESCE(st.task_id,s.task_id) AS task_id,s.nickname,s.source_id,
+                       COALESCE(st.task_id,s.task_id) AS task_id,s.nickname,s.source_id,st.state AS step_state,
                        ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY r.created_at DESC,r.rowid DESC) AS position
                   FROM work_runs r JOIN work_sessions s ON s.id=r.session_id LEFT JOIN work_stage_steps st ON st.run_id=r.id WHERE r.work_id=?
             ) '''
             attention = (' FROM ranked WHERE state IN (' + ','.join('?' * len(ACTIVE)) +
-                         ") OR (state IN ('FAILED','INTERRUPTED') AND position=1)")
+                         ") OR (state IN ('FAILED','INTERRUPTED') AND position=1 AND COALESCE(step_state,'')<>'FAILED')")
             fields = 'SELECT id,session_id,state,requirement_version,updated_at,provider,task_id,nickname,source_id'
             params = (work_id, *ACTIVE)
             counts = dict(conn.execute(ranked + 'SELECT state,COUNT(*)' + attention + ' GROUP BY state', params))
@@ -677,13 +740,17 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin):
         return self.work._command('run-response', [work_id, session_id, run_id], command, apply)
 
     def collect(self):
+        from agentguard.work.vector_index import collect_vectors
         conn = self.conn
+        collect_vectors(conn)
         cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
         candidates = conn.execute('''SELECT id FROM work_runs
             WHERE completed_at<? AND history_status <> 'SUMMARY_ONLY'
             AND state IN ('COMPLETED','FAILED','CANCELLED','INTERRUPTED')
             AND id NOT IN (SELECT run_id FROM work_submissions WHERE run_id IS NOT NULL
                 UNION SELECT source_run_id FROM work_artifact_versions WHERE source_run_id IS NOT NULL
+                UNION SELECT st.run_id FROM work_stage_steps st JOIN work_stage_plans p ON p.id=st.plan_id
+                    WHERE p.state IN ('ACTIVE','HELD') AND st.run_id IS NOT NULL
                 UNION SELECT run_id FROM work_stage_completions WHERE run_id IS NOT NULL)''',
             (cutoff,)).fetchall()
         for run_id, in candidates:

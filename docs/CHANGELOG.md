@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-26 — Autonomous Work teams
+
+- Select 2–8 Work sessions and an optional lead before launch. Deferred members start on assignment. Independent Codex sessions can work alongside Windows DeepSeek Harness in its text-only profile.
+- One goal produces a visible plan, execution cards and a review. Core checks the roster and dependencies, joins parallel branches, preserves previous rounds and saves a versioned result on a pass. A review can request changes within a 1–8 round budget.
+- Completed steps retain their input, run and file version. An interrupted send with an unknown outcome is held for reconciliation. A confirmed failure with no recorded file change can return to the lead for reassignment.
+- Migration 24 adds team state and a bounded local vector index. Revoking sharing clears the Work index. Finishing or stopping a team releases its private handoff vectors. Pending checkpoints survive ordinary journal collection.
+- See the [team walkthrough and design references](WORK_TEAMS.md) and [managed session API](MANAGED_SESSION_BACKEND.md).
+
 ## 2026-11-29 — Work dispatch and reviewed delivery
 
 - Windows x64 build `d434534` passed all seven desktop CI jobs. The installed app was exercised with the local Codex and DSH accounts, and an isolated v10 profile copy reopened on schema v23. [MSI download](https://github.com/nuodeng33/AgentState-Guard/actions/runs/46265421809/artifacts/15312865003) · [Verification record](verification/WORK_AGENT_NATIVE_20261129.json)

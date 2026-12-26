@@ -7,7 +7,15 @@ const report = { result: 'RUNNING', phase: fixture.phase, checks: {}, scope: 'pr
 assert.equal(new URL(fixture.url).hostname, '127.0.0.1');
 assert.equal(new URL(fixture.driver_url).hostname, '127.0.0.1');
 (async () => {
- let browser, page; const errors = [], writes = [];
+ let browser, page; const errors = [], writes = [], slowRequests = [], started = new WeakMap();
+ function trace(request, failed) {
+  if (!started.has(request)) return;
+  const elapsed = Date.now() - started.get(request);
+  if ((failed || elapsed >= 1000) && slowRequests.length < 30) {
+   slowRequests.push({ method: request.method(), path: new URL(request.url()).pathname,
+    elapsed_ms: elapsed, failed });
+  }
+ }
  const drive = async action => {
   const response = await fetch(fixture.driver_url, { method: 'POST', headers: {
    'Content-Type': 'application/json', 'X-Verify-Token': fixture.driver_token }, body: JSON.stringify({ action }) });
@@ -34,7 +42,13 @@ assert.equal(new URL(fixture.driver_url).hostname, '127.0.0.1');
    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
   page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1100 }, reducedMotion: 'reduce' });
   page.on('pageerror', () => errors.push('PAGE_ERROR'));
-  page.on('request', request => { if (request.method() === 'POST') writes.push(new URL(request.url()).pathname); });
+  page.on('request', request => {
+   const path = new URL(request.url()).pathname;
+   if (path.startsWith('/api/')) started.set(request, Date.now());
+   if (request.method() === 'POST') writes.push(path);
+  });
+  page.on('requestfailed', request => trace(request, true));
+  page.on('requestfinished', request => trace(request, false));
   await page.goto(fixture.url + '/?workspace=1&work=' + encodeURIComponent(fixture.work_id));
   await page.getByRole('button', { name: 'More actions', exact: true }).click();
   await page.getByRole('button', { name: /^(Sessions|Session management)$/ }).click();
@@ -112,6 +126,7 @@ assert.equal(new URL(fixture.driver_url).hostname, '127.0.0.1');
   const masked = fixture.driver_token ? detail.split(fixture.driver_token).join('[REDACTED]') : detail;
   fs.writeFileSync(path.join(directory, browser ? 'browser-error.log' : 'launch-error.log'), masked.slice(0, 16384));
   report.result = 'FAIL';
+  report.slow_requests = slowRequests;
   report.reason = /No usable sandbox|Chromium sandboxing failed/.test(error.message ?? '') ? 'BROWSER_SANDBOX_UNAVAILABLE'
     : /^[A-Z0-9_]+$/.test(error.message ?? '') ? error.message : 'QUEUE_BROWSER_FAILED';
   if (page) await page.screenshot({ path: path.join(directory, 'failure.png') }).catch(() => {});

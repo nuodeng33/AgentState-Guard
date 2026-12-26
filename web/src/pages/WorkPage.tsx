@@ -10,6 +10,7 @@ import { forgetSelectedCard, lastSelectedCard, recordOpenedWork, recordSelectedC
 import WorkSourceReading from './WorkSourceReading';
 import type { WorkArtifactEntry, WorkArtifactRef, WorkContentEntry, WorkReview } from './workContentTypes';
 import WorkDesk from './WorkDesk';
+import type { WorkTeam } from '../api/team';
 import WorkDispatch, { DispatchDrafts, type DispatchObject } from '../components/WorkDispatch';
 import { frameTwoCards } from './workbenchViewport';
 import { workExcerpt } from './workExcerpt';
@@ -41,7 +42,7 @@ type CardLocation = { id: string; framePair: boolean };
 export type Board = { schema_version: 1; viewport: Viewport; cards: Card[];
   surface?: 'space' | 'board'; space?: { viewport: Viewport; nodes: SpaceNode[] } };
 type View = { revision: number; state: Board | null };
-type Content = { title?: string; body: string; requirement_version?: number; source?: string; source_run_id?: string | null; source_session_id?: string | null; assignee?: string | null; depends_on?: string[] };
+type Content = { title?: string; body: string; requirement_version?: number; source?: string; source_run_id?: string | null; source_session_id?: string | null; assignee?: string | null; depends_on?: string[]; stage?: WorkContentEntry['stage'] };
 type SaveCommand = { request_id: string; expected_revision: number; state: Board; edit: number };
 type Session = { id: string; board: Board; revision: number | null; hydrated: boolean; edits: number; saved: number; selectedCard?: string;
   pending: SaveCommand | null; saving: Promise<void> | null; status: 'loading' | 'unavailable' | 'saved' | 'dirty' | 'saving' | 'failed' | 'conflict'; blocked: boolean };
@@ -160,6 +161,8 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const dispatchDrafts = useRef(new DispatchDrafts());
   const [dispatchObject, setDispatchObject] = useState<{ workId:string; value:DispatchObject; nonce:number } | null>(null);
   const [sessionSetup, setSessionSetup] = useState<(SessionSetup & { workId:string }) | null>(null);
+  const [teamOpener, setTeamOpener] = useState<{ workId:string; nonce:number } | null>(null);
+  const [currentTeam, setCurrentTeam] = useState<{workId:string;team:WorkTeam|null} | null>(null);
   function assignObject(value: DispatchObject) {
     if (work) setDispatchObject(old => ({ workId:work.id, value, nonce:(old?.nonce ?? 0)+1 }));
   }
@@ -171,7 +174,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     setExecutionTarget(target ?? null);
     setRecoveryPanel(false); setDeliveryPanel(false); setSessionPanel(true); setMenuOpen(false);
   }
-  function closeSessions() { setSessionPanel(false); requestAnimationFrame(() => { if (sessionOpener.current?.isConnected) sessionOpener.current.focus(); else menuButton.current?.focus(); }); }
+  function closeSessions() { setSessionPanel(false); setSessionSetup(null); requestAnimationFrame(() => { if (sessionOpener.current?.isConnected) sessionOpener.current.focus(); else menuButton.current?.focus(); }); }
   function openDelivery(output: WorkRunOutput | null = null) {
     deliveryOpener.current = output ? document.activeElement as HTMLElement | null : menuButton.current;
     deliveryReturnsToSession.current = Boolean(output && sessionPanel);
@@ -684,10 +687,17 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   async function refreshDeliveryWork(id: string) {
     const sequence = loadSequence.current;
     try {
-      const detail = await client.get<Work>(`/api/v1/works/${id}`);
-      if (!mounted.current || workRef.current?.id !== id || sequence !== loadSequence.current || detail.revision < workRef.current.revision) return;
+      const detail = await readWorkOnce<Work>(client,`/api/v1/works/${id}`);
+      if (!mounted.current || workRef.current?.id !== id || detail.id !== id || sequence !== loadSequence.current || detail.revision < workRef.current.revision) return;
       workRef.current = detail; setWork(detail);
-      if (boardRef.current) changeBoard(withSpace(boardRef.current, detail));
+      // A background team receipt can add relationship nodes without editing the user's layout.
+      const session = sessions.current.get(id);
+      if (session?.hydrated && boardRef.current) {
+        const next = withSpace(boardRef.current, detail);
+        if (next.space?.nodes.length !== boardRef.current.space?.nodes.length) {
+          session.board = next; boardRef.current = next; setBoard(next);
+        }
+      }
     } catch (err) { if (mounted.current && workRef.current?.id === id && sequence === loadSequence.current) setError(message(err)); }
   }
   function compareOnBoard(kind: 'artifact' | 'requirement', refId: string, version: number) {
@@ -952,7 +962,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
           <option value="" disabled>{locale === 'zh-CN' ? `${board!.cards.length} 张卡片` : `${board!.cards.length} open ${board!.cards.length === 1 ? 'card' : 'cards'}`}</option>
           {board!.cards.map(card => <option key={key(card)} value={key(card)}>{locatorTitle(card)}{card.version !== null ? ` · v${card.version}` : ''}</option>)}
         </select>}
-        {locatedCard && locatedCard.kind !== 'requirement' && <button type="button" className="work-quiet" onClick={() => {
+        {locatedCard && locatedCard.kind !== 'requirement' && !work.tasks.some(t=>t.id===locatedCard.ref_id && t.stage?.team_id) && <button type="button" className="work-quiet" onClick={() => {
           assignObject({kind:locatedCard.kind as DispatchObject['kind'], id:locatedCard.ref_id, version:locatedCard.version ?? undefined, label:locatorTitle(locatedCard)});
           returnToSpace();
         }}>{locale === 'zh-CN' ? '交给 Agent' : 'Assign to an agent'}</button>}
@@ -960,6 +970,8 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       {inSpace && <div className="work-desk-surface" ref={spaceSurface}>
         <WorkDesk key={work.id} work={work} canOpen={layoutReady} contents={deskContents} onContents={setDeskContents}
           onAssign={assignObject}
+          onTeam={() => setTeamOpener(old=>({workId:work.id,nonce:(old?.nonce ?? 0)+1}))}
+          team={currentTeam?.workId === work.id ? currentTeam.team : null}
           onAddStage={id => { openForm('task'); setStageParents([id]); }}
           onCompleteStage={id => void completeStage(id)}
           activity={workActivity?.id === work.id ? workActivity.items : undefined}
@@ -972,11 +984,14 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
             requestAnimationFrame(() => spaceCanvas.current?.focus());
           }}
           collaboration={<WorkDispatch client={client} workId={work.id} revision={work.revision} version={work.requirement_version}
+            requirement={work.requirement} teamOpener={teamOpener?.workId === work.id ? teamOpener.nonce : undefined}
+            onTeamChange={(workId,team)=>{if (workId===workRef.current?.id)setCurrentTeam({workId,team});}}
+            onOpenArtifact={(id,version) => showOnBoard({kind:'artifact',ref_id:id,version},true,'desk','artifact:'+id+':'+version)}
             onNewTask={() => openForm('task')} onParticipants={recordParticipants}
             tasks={work.tasks} artifacts={work.artifacts} visible={visible && !sessionPanel && !agentPanel && !restOpen && !deliveryPanel && !recoveryPanel && !form && !active}
             drafts={dispatchDrafts.current} opener={dispatchObject?.workId === work.id ? dispatchObject : null}
             onOpenRun={openSessions} onAgents={() => openAgents()} onManageSessions={()=>openSessions()} activity={workActivity?.id===work.id?workActivity.items:[]}
-            onCreate={(taskId,fromSession) => { setSessionSetup({ workId:work.id, taskId, applicationId:fromSession?.application_id,
+            onCreate={(taskId,fromSession,forTeam) => { setSessionSetup({ workId:work.id, taskId, forTeam, applicationId:fromSession?.application_id,
               storeId:fromSession?.store_id, scopeId:fromSession?.scope_id }); openSessions(undefined, document.activeElement as HTMLElement); }}
             onRevision={revision => { const current=workRef.current; if(current?.id===work.id && current.revision<revision) void refreshDeliveryWork(work.id); }} />}
           previewArtifact={(artifact, mode) => <CardContent client={client} work={work} reading={false} compactPreview excerpt={mode === 'excerpt'}
@@ -1113,7 +1128,8 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     {work && <WorkProtectionLinks key={`protection-links:${work.id}`} client={client} workId={work.id} visible={visible && linksPanel}
       onClose={() => setLinksPanel(false)} onChanged={() => void refreshDeliveryWork(work.id)} />}
     <WorkRecovery protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} client={client} visible={recoveryPanel && visible && Boolean(work) && !loading && !restOpen && !agentPanel && !form && !active} onClose={closeRecovery} />
-    {work && <WorkSessions onObserved={openAgents} setup={sessionSetup?.workId===work.id ? sessionSetup : null} protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} key={`sessions:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} artifacts={work.artifacts} target={executionTarget} tasks={work.tasks} visible={sessionPanel && !deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeSessions} onOpenRequirement={compareRequirement} onDelivery={openDelivery} onRevision={revision => {
+    {work && <WorkSessions team={currentTeam?.workId===work.id ? currentTeam.team : null}
+      onObserved={openAgents} setup={sessionSetup?.workId===work.id ? sessionSetup : null} protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} key={`sessions:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} artifacts={work.artifacts} target={executionTarget} tasks={work.tasks} visible={sessionPanel && !deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeSessions} onOpenRequirement={compareRequirement} onDelivery={openDelivery} onRevision={revision => {
       const current = workRef.current; if (current?.id === work.id) { const next = { ...current, revision }; workRef.current = next; setWork(next); }
     }} />}
     {work && <WorkDelivery key={`delivery:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} owner={work.owner} artifacts={work.artifacts} output={deliveryOutput} visible={deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeDelivery} onOpenRequirement={compareRequirement} onChanged={() => refreshDeliveryWork(work.id)} onShowReview={openDeliveryReview} onShowArtifact={(id, version) => {
@@ -1133,7 +1149,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
           <button className="work-quiet" autoFocus onClick={leaveReader}><Icon name="back" />{comparing?.fromReader ? (active.kind === 'review' ? (locale === 'zh-CN' ? '返回复核' : 'Back to review') : (locale === 'zh-CN' ? '返回成果' : 'Back to artifact')) : t.returnBoard}</button>
           <span className="work-reader-project" title={work.title}>{work.title}</span>
           <div className="work-reader-actions">
-            {active.kind === 'task' && <button className="work-quiet" onClick={() => { setFocus(null); setEditor({ mode: 'task', taskId: active.ref_id }); }}>{locale === 'zh-CN' ? '编辑任务' : 'Edit task'}</button>}
+            {active.kind === 'task' && !work.tasks.some(t=>t.id===active.ref_id && t.stage?.team_id) && <button className="work-quiet" onClick={() => { setFocus(null); setEditor({ mode: 'task', taskId: active.ref_id }); }}>{locale === 'zh-CN' ? '编辑任务' : 'Edit task'}</button>}
             {active.kind === 'requirement' && <button className="work-quiet" onClick={() => { setFocus(null); setEditor({ mode: 'requirement' }); }}>{locale === 'zh-CN' ? '修订要求' : 'Revise requirement'}</button>}
           </div>
         </header>
@@ -1290,6 +1306,13 @@ function CardContent({ client, work, card, reading, readingContext, onScroll, on
           </button> : <details><summary>{locale === 'zh-CN' ? '来源运行' : 'Source run'}</summary><code>{content.source_run_id}</code></details>)}
       </div>}
       {card.kind === 'task' && <dl className="work-provenance">
+        {content.stage?.team_id && <div><dt>{locale === 'zh-CN' ? '派工方式' : 'Dispatch'}</dt><dd>
+          {locale === 'zh-CN' ? '自主协作' : 'Autonomous team'}
+          {content.stage.plan_run_id && content.stage.planned_session_id && onOpenRun &&
+            <button type="button" className="work-compare-source" onClick={event=>onOpenRun({
+              sessionId:content.stage!.planned_session_id!,runId:content.stage!.plan_run_id!
+            },event.currentTarget)}>{locale === 'zh-CN' ? '查看运行' : 'Open run'} ↗</button>}
+        </dd></div>}
         <div><dt>{t.assignee}</dt><dd>{content.assignee === undefined ? (locale === 'zh-CN' ? '未知' : 'Unknown') : content.assignee || (locale === 'zh-CN' ? '尚未指定' : 'Not assigned')}</dd></div>
         <div><dt>{locale === 'zh-CN' ? '前置任务' : 'Dependencies'}</dt><dd>{Array.isArray(content.depends_on) && content.depends_on.length
           ? content.depends_on.map(id => work.tasks.find(task => task.id === id)?.title ?? id).join(' · ')

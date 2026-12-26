@@ -734,6 +734,14 @@ class MigrationEngine:
             """, """DROP TABLE work_stage_steps;
             DROP TABLE work_stage_plans;"""))
 
+        from agentguard.work.vector_index import VECTOR_INDEX_DOWN_SQL, VECTOR_INDEX_SQL
+
+        from .team_schema import TEAM_DOWN_SQL, TEAM_SQL
+
+        self.register(Migration(24, "Selected Work teams, durable handoffs and local vectors",
+                                TEAM_SQL + "\n" + VECTOR_INDEX_SQL,
+                                VECTOR_INDEX_DOWN_SQL + "\n" + TEAM_DOWN_SQL))
+
     def register(self, migration: Migration) -> None:
         self._migrations[migration.version] = migration
 

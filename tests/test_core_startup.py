@@ -34,7 +34,7 @@ def test_storage_is_ready_and_closed_before_workers_start(tmp_path, monkeypatch)
                 assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
                 assert connection.execute(
                     "SELECT MAX(version) FROM schema_migrations"
-                ).fetchone() == (23,)
+                ).fetchone() == (24,)
                 assert connection.execute("SELECT COUNT(*) FROM work_context_sharing").fetchone() == (0,)
                 assert connection.execute("PRAGMA integrity_check").fetchone() == (
                     "ok",
@@ -110,12 +110,13 @@ def test_slow_initial_discovery_does_not_block_app_factory(tmp_path):
 
     from agentguard.discovery.product import unavailable_product_snapshot
 
-    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    entered, release, first = threading.Event(), threading.Event(), threading.Event()
     outcomes = []
 
     class Discovery:
         def discover(self):
             entered.set()
+            first.set()
             assert release.wait(2)
             return unavailable_product_snapshot()
 
@@ -129,12 +130,14 @@ def test_slow_initial_discovery_does_not_block_app_factory(tmp_path):
                 config={"base_dir": str(tmp_path)}, discovery_service=Discovery(),
                 protection_domains=Domains(), product_startup_discovery=True))
         finally:
-            returned.set()
+            first.set()
 
     thread = threading.Thread(target=factory)
     thread.start()
     try:
-        assert returned.wait(.5), "app factory waited for initial discovery I/O"
+        # Detect which event happens first. Building routes on a busy Windows
+        # runner can itself exceed 500 ms without any discovery I/O.
+        assert first.wait(5), "neither app initialization nor discovery made progress"
         assert not entered.is_set(), "discovery must belong to initialized worker lifecycle"
     finally:
         release.set()

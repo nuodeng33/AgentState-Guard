@@ -75,9 +75,17 @@ const artifactBody = '## Result\nVerified local original body.\n| --- | --- |';
       await page.getByRole('button', { name: '放大', exact: true }).waitFor();
       report.checks.language_preserved_content = JSON.stringify(await page.locator('.work-prose').allTextContents()) === JSON.stringify(original);
       await changeLanguageViaSettings(page, 'en-US');
-      await postAction('/view', () => page.getByRole('button', { name: 'Save workspace', exact: true }).click());
+      // Adding the card may have autosaved while switching languages. Exercise a
+      // fresh layout edit and subscribe before it can trigger either save path.
+      await page.getByText('Workspace saved', { exact: true }).waitFor();
+      const beforeZoom = (await read(root + '/view')).state.viewport.zoom;
+      await postAction('/view', async () => {
+        await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
+        await page.getByRole('button', { name: 'Save workspace', exact: true }).click();
+      });
       const view = await read(root + '/view');
-      report.checks.layout_saved = view.revision > 0 && view.state.cards.some(card => card.ref_id === artifact.artifact_id);
+      report.checks.layout_saved = view.revision > 0 && view.state.viewport.zoom > beforeZoom &&
+        view.state.cards.some(card => card.ref_id === artifact.artifact_id);
       fs.writeFileSync(path.join(directory, 'expected-view.json'), JSON.stringify(view));
       await page.screenshot({ path: path.join(directory, 'real-workbench.png') });
       await page.getByRole('button', { name: 'More actions', exact: true }).click();

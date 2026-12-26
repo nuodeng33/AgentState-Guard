@@ -1,6 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useI18n } from '../i18n/I18nProvider';
 import { runIsActive, type RunStatus } from '../api/execution';
+import type { WorkTeam } from '../api/team';
+import { TeamPreviewSlot } from '../components/TeamPreview';
 import type { ExecutionTarget, WorkRunActivity } from '../components/WorkExecutionStatus';
 import type { WorkArtifactEntry, WorkContentEntry } from './workContentTypes';
 import { Icon } from './WorkVisuals';
@@ -10,11 +12,7 @@ import './workDesk.css';
 
 type DeskItem = { kind: 'requirement' | 'task' | 'artifact'; ref_id: string; version: number | null };
 type Contents = { open: boolean; allTasks: boolean; allArtifacts: boolean };
-type DeskTask = WorkContentEntry & { assignee?: string | null; depends_on?: string[];
-  stage?: { state: 'WAITING' | 'ACTIVE' | 'COMPLETED'; completed_at?: string | null; assignee?:string|null;
-    source?: 'MANUAL' | 'AUTHORIZED_RUN' | null; requirement_version?:number|null;
-    run_id?:string|null; session_id?:string|null; agent_name?:string|null; provider?:string|null;
-    plan_state?: 'WAITING' | 'STARTING' | 'RUNNING' | 'COMPLETED' | 'HELD' | 'REVOKED'; planned_agent?: string | null } };
+type DeskTask = WorkContentEntry;
 type Edge = { from:string; to:string; d:string };
 const ROOT = 'work-root';
 
@@ -66,6 +64,8 @@ type Props = {
   outputs?: Output[];
   onOpenRun?: (target: ExecutionTarget) => void;
   onRelations?: () => void;
+  onTeam?: () => void;
+  team?: WorkTeam | null;
   onCompleteStage?: (id: string) => void;
   onAddStage?: (parentId: string) => void;
   onAssign?: (object: {kind:'task'|'artifact';id:string;version?:number;label:string}) => void;
@@ -80,13 +80,14 @@ type Props = {
 };
 
 export default function WorkDesk({ work, canOpen, contents, onContents, continueButton, onContinue, onOpen, onCreate,
-  previewArtifact, collaboration, onAssign, activity, participants = [], outputs = [], onOpenRun, onRelations, onCompleteStage, onAddStage }: Props) {
+  previewArtifact, collaboration, onAssign, activity, participants = [], outputs = [], onOpenRun, onRelations, onTeam, team, onCompleteStage, onAddStage }: Props) {
   const { locale } = useI18n();
   const t = workspaceCopy[locale];
   const zh = locale === 'zh-CN';
   const contentsId = useId();
   const recentId = useId();
   const commandArea = useRef<HTMLDivElement>(null);
+  const [teamPreviewSlot,setTeamPreviewSlot]=useState<HTMLDivElement|null>(null);
   const graph = useRef<HTMLDivElement>(null);
   const [edges,setEdges] = useState<Edge[]>([]);
   const [planPreview,setPlanPreview] = useState<Set<string>>(new Set());
@@ -227,6 +228,7 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
     return runIsActive(run.state) ? 2 : 4;
   }
 
+  const teamSteps = new Map(team?.steps.map(step => [step.task_id,step]));
   const taskRows = work.tasks.map(task => {
     const runs = (activity ?? []).filter(run => run.task_id === task.id).sort((a,b) =>
       (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
@@ -236,6 +238,16 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
       const agent = participants.find(person => person.id === run.session_id);
       const provider = run.provider === 'CODEX' ? 'Codex' : run.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : run.provider;
       branches.set(run.session_id, { name: agent?.name || run.nickname || provider, run });
+    }
+    // The team receipt can arrive before the separate activity feed and outlive its recent-run limit.
+    const step = teamSteps.get(task.id);
+    if (team && step?.run_id && step.run_state && runSteps[step.run_state] && !branches.has(step.session_id)) {
+      const member = team.members?.find(m=>m.session_id===step.session_id);
+      branches.set(step.session_id, {name: member?.name || task.assignee || step.session_id.slice(0,8),run:{
+        id:step.run_id,session_id:step.session_id,task_id:task.id,state:step.run_state,
+        provider:member?.provider || '',requirement_version:team.requirement_version,
+        updated_at:step.completed_at || step.activated_at || '',
+      }});
     }
     const sealed = task.stage;
     if (sealed?.state === 'COMPLETED' && sealed.run_id && sealed.session_id && sealed.provider && sealed.completed_at && sealed.requirement_version) {
@@ -252,7 +264,8 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
     return { task, branches, rank: latestRanks.length ? Math.min(...latestRanks) : 3 };
   });
   const tasksById=new Map(taskRows.map(item=>[item.task.id,item]));
-  const attention=taskRows.filter(row=>row.task.stage?.state!=='COMPLETED').flatMap(row=>
+  const attention=taskRows.filter(row=>row.task.stage?.state!=='COMPLETED' &&
+    !['SKIPPED','FAILED','REVOKED'].includes(teamSteps.get(row.task.id)?.state || row.task.stage?.plan_state || '')).flatMap(row=>
     Array.from(row.branches.values()).flatMap(branch=>branch.run && priority(branch.run)<=1 ?
       [{task:row.task,run:branch.run,name:branch.name}] : []));
 
@@ -268,23 +281,32 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
       </button>;
     }
     const stage=task.stage;
+    const step=teamSteps.get(task.id);
+    const autonomous=!!step || !!stage?.team_id;
+    const planState=step?.state || stage?.plan_state;
+    const failed=planState==='FAILED', skipped=planState==='SKIPPED';
+    const revoked=autonomous && planState==='REVOKED';
     const done=stage?.state==='COMPLETED';
     const running = Array.from(branches.values()).some(branch => branch.run && runIsActive(branch.run.state));
     const deferred=stage?.state==='WAITING' && stage.plan_state==='WAITING';
     const previewOpen=planPreview.has(task.id);
-    const tone=done?'done':deferred?'planned':rank<=1?'attention':stage?.state==='ACTIVE'?'active':'waiting';
+    const tone=done?'done':skipped||revoked?'waiting':failed?'attention':deferred?'planned':rank<=1?'attention':stage?.state==='ACTIVE'?'active':'waiting';
     const owner=done ? stage.assignee || task.assignee : task.assignee;
-    const status=done?(zh?'阶段已完成':'Stage complete'):deferred?(zh?'后续计划':'Planned stage'):
+    const status=failed?(zh?'本次未完成':'Attempt failed'):skipped?(zh?'已跳过':'Skipped'):revoked?(zh?'已撤销':'Revoked'):
+      done?(zh?'阶段已完成':'Stage complete'):deferred?(zh?'后续计划':'Planned stage'):
       rank<=1?(zh?'等我处理':'Needs attention'):stage?.state==='ACTIVE'?(zh?'当前阶段':'Current stage'):
       stage?.state==='WAITING'?(zh?'等待前置阶段':'Waiting on predecessors'):(zh?'阶段':'Stage');
     const parents=task.depends_on || [];
-    const plannedState=stage?.plan_state && ({
+    const plannedState=planState && ({
       WAITING:zh?'按计划等待':'Planned', STARTING:zh?'正在启动派工':'Starting dispatch', RUNNING:zh?'已按计划派工':'Dispatched by plan',
-      COMPLETED:zh?'计划步骤已结束':'Plan step ended',HELD:zh?'自动派工暂停':'Automatic dispatch held', REVOKED:zh?'派工授权已撤销':'Dispatch authorization revoked'
-    }[stage.plan_state]);
+      COMPLETED:zh?'计划步骤已结束':'Plan step ended',HELD:zh?'自动派工暂停':'Automatic dispatch held', REVOKED:zh?'派工授权已撤销':'Dispatch authorization revoked',
+      FAILED:zh?'执行失败，保留记录':'Execution failed, record retained',SKIPPED:zh?'前序任务未完成，本次未派工':'Prerequisite failed, not dispatched'
+    }[planState]);
     return <li key={id} className="desk-stage-card" data-stage-node={task.id} data-stage-tone={tone}
       data-branched={branches.size>1} data-linked={Boolean(branches.size || linkedOutputs.length)}>
       <div className="desk-stage-cap"><span className="desk-stage-state">{done ? '✓ ' : ''}{status}</span>
+        {step && <small>{zh ? '第 '+step.round+' 轮' : 'Round '+step.round} · {step.kind==='PLAN' ?
+          (zh?'分工':'Plan') : step.kind==='EXECUTE' ? (zh?'执行':'Work') : (zh?'复核':'Review')}</small>}
         {deferred && <button type="button" aria-expanded={previewOpen}
           onClick={()=>setPlanPreview(current=>{const next=new Set(current);if(next.has(task.id))next.delete(task.id);else next.add(task.id);return next;})}>
           {previewOpen ? (zh?'收起预览':'Close preview') : (zh?'预览计划':'Preview plan')}
@@ -295,14 +317,14 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
           onClick={() => onOpen({kind:'task',ref_id:task.id,version:null},id)}>
           <Icon name="task" size={15}/><span>{task.title}</span><span className="desk-stage-open" aria-hidden="true">›</span>
         </button>
-        {owner && <small>{zh ? '负责人' : 'Owner'} · {owner}</small>}
+        {owner && (!autonomous || !branches.size) && <small>{zh ? '负责人' : 'Owner'} · {owner}</small>}
 
       </div>
       {(!deferred || previewOpen) && <>
         {parents.length>0 && <div className="desk-stage-parents"><span>{zh?'接续':'After'}</span>{parents.map(parent=>
           tasksById.has(parent) ? <button key={parent} type="button" onClick={()=>locateStage(parent)}>{tasksById.get(parent)!.task.title}</button>
             : <span key={parent}>{parent}</span>)}</div>}
-        {stage?.plan_state && <small className="desk-stage-plan">{plannedState}{stage.planned_agent && ' · '+(zh?'计划执行者 ':'Planned agent ')+stage.planned_agent}</small>}
+        {planState && (!autonomous || !branches.size) && <small className="desk-stage-plan">{plannedState}{!autonomous && stage?.planned_agent && ' · '+(zh?'计划执行者 ':'Planned agent ')+stage.planned_agent}</small>}
       <div className="desk-flow-branches">
         {Array.from(branches).sort(([,a],[,b])=>(a.run?priority(a.run):3)-(b.run?priority(b.run):3)).map(([sessionId,{name,run}]) => {
           const steps = run && runSteps[run.state];
@@ -321,16 +343,18 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
           </div>;
         })}
         {linkedOutputs.filter(output=>!attached.has(output.run_id)).map(output=><div className="desk-flow-direct" key={output.run_id+output.artifact_id+output.version}>{outputLink(output)}</div>)}
-        {!branches.size && !linkedOutputs.length && <span className="desk-no-run">{activity === undefined ?
+        {!branches.size && !linkedOutputs.length && !autonomous && <span className="desk-no-run">{activity === undefined ?
           (zh?'执行状态尚未读到':'Execution status unavailable') : (zh?'暂无执行记录':'No recorded execution')}</span>}
 
       </div>
       <div className="desk-stage-actions">
-        {onAssign && !done && !running && stage?.state!=='WAITING' && !['WAITING','STARTING','RUNNING','HELD'].includes(stage?.plan_state || '') && <button type="button" className="desk-task-assign" aria-label={(zh?'给任务派工':'Assign task')+' · '+task.title}
+        {failed && !branches.size && stage?.planned_session_id && stage.plan_run_id && onOpenRun && <button type="button"
+          onClick={()=>onOpenRun({sessionId:stage.planned_session_id!,runId:stage.plan_run_id!})}>{zh?'查看原因':'View reason'} ↗</button>}
+        {onAssign && !autonomous && !done && !running && stage?.state!=='WAITING' && !['WAITING','STARTING','RUNNING','HELD'].includes(stage?.plan_state || '') && <button type="button" className="desk-task-assign" aria-label={(zh?'给任务派工':'Assign task')+' · '+task.title}
           onClick={()=>assign({kind:'task',id:task.id,label:task.title})}>{zh?'派工':'Assign'}</button>}
-        {onCompleteStage && !running && stage?.state==='ACTIVE' && !['WAITING','STARTING','RUNNING','HELD'].includes(stage.plan_state || '') &&
+        {onCompleteStage && !autonomous && !running && stage?.state==='ACTIVE' && !['WAITING','STARTING','RUNNING','HELD'].includes(stage.plan_state || '') &&
           <button type="button" onClick={()=>onCompleteStage(task.id)}>{zh?'完成阶段':'Complete stage'}</button>}
-        {onAddStage && <button type="button" onClick={()=>onAddStage(task.id)}><Icon name="plus" size={12}/>
+        {onAddStage && !autonomous && <button type="button" onClick={()=>onAddStage(task.id)}><Icon name="plus" size={12}/>
           {done ? (zh?'添加下一阶段':'Add next stage') : (zh?'规划下一阶段':'Plan next stage')}</button>}
         {done && stage.completed_at && <time dateTime={stage.completed_at}>
           {stage.source==='AUTHORIZED_RUN' ? (zh?'按计划完成于 ':'Plan completed ') : (zh?'完成于 ':'Completed ')}
@@ -344,6 +368,14 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
     <aside className="desk-contents" aria-label={t.currentContents}>
       <div className="desk-entry-bar">
         <div className="desk-entry-actions">
+          {onTeam && collaboration && <button type="button" className="desk-continue desk-open-team"
+            aria-label={zh?'前往自主协作':'Go to autonomous team'} onClick={()=>{
+            onTeam();
+            requestAnimationFrame(()=>{
+              commandArea.current?.scrollIntoView?.({block:'start'});
+              commandArea.current?.querySelector<HTMLButtonElement>('.team-toggle')?.focus({preventScroll:true});
+            });
+          }}><Icon name="board" size={15}/>{zh ? '自主协作' : 'Team'}</button>}
           {onRelations && <button type="button" className="desk-continue" onClick={onRelations} disabled={!canOpen}><Icon name="link" size={15}/>{zh ? '查看关系图' : 'Open relationship map'}</button>}
           <button type="button" className="desk-continue" ref={continueButton} onClick={onContinue} disabled={!canOpen} title={zh ? '回到可缩放的卡片现场' : 'Return to the zoomable card workbench'}>
             <Icon name="board" size={16} />{t.continueBoard}
@@ -399,6 +431,7 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
                 key={index} className="desk-stage-level" style={{'--stage-indent':Math.min(index+1,3)*9+'px'} as React.CSSProperties}>
                 {layer.map(task=>taskFlow(tasksById.get(task.id)!))}
               </ul>)}
+              {!work.tasks.length && collaboration && <div ref={setTeamPreviewSlot} className="desk-team-preview"/>}
               {!work.tasks.length && <button type="button" className="desk-next-button" aria-label={t.newTask} onClick={event=>onCreate('task',event.currentTarget)}>
                 <span className="desk-next-icon"><Icon name="plus" size={16}/></span><span>{zh?'添加第一项任务':'Add the first task'}</span>
                 <span className="desk-arrow"><Icon name="back" size={14}/></span>
@@ -407,7 +440,9 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
           </div>
           {work.tasks.length>0 && contents.open && create('task')}
         </section>
-        {collaboration && <div className="desk-command-column" ref={commandArea} tabIndex={-1} role="region" aria-label={zh?'派工面板':'Dispatch panel'}>{collaboration}</div>}
+        {collaboration && <div className="desk-command-column" ref={commandArea} tabIndex={-1} role="region" aria-label={zh?'派工面板':'Dispatch panel'}>
+          <TeamPreviewSlot.Provider value={teamPreviewSlot}>{collaboration}</TeamPreviewSlot.Provider>
+        </div>}
         <div className="desk-results" id={recentId} hidden={!contents.open}>
           {latest && <section className="desk-outcomes" aria-label={t.artifactsHeading} hidden={!contents.open}
             onKeyDown={event => closePreviewOnEscape(event, 'artifact:' + latest.id + ':' + latest.version)}>

@@ -53,6 +53,7 @@ export interface CreateSessionCommand {
   request_id: string; expected_revision: number; application_id: string; store_id: string;
   scope_id: string; task_id: string | null; mode: 'NEW' | 'CONTINUE' | 'FORK';
   binding_id: string | null; read_only: boolean; control_consent: true;
+  nickname?: string; defer_start?: boolean;
 }
 
 export interface StartRunCommand {
@@ -65,7 +66,8 @@ export type ExecutionContextRef = { kind: 'requirement' | 'artifact' | 'file' | 
 
 export type SharedContext = {
   status: 'OFF' | 'EMPTY' | 'READY' | 'UNAVAILABLE';
-  items: { ref: { kind: ExecutionContextRef['kind'] | 'task'; ref_id: string; version?: number | null };
+  coverage?: { vector_index?: 'LOCAL'|'TRANSIENT'; vectors_reused?: number; unindexed?: number; truncated?: boolean };
+  items: { ref: { kind: ExecutionContextRef['kind'] | 'task' | 'handoff'; ref_id: string; version?: number | null };
     title?: string; body: string; historical?: boolean; requirement_version?: number | null; digest?: string; updated_at?: string }[];
   progress?: { session_id: string; run_id: string; task_id?: string; state: string; updated_at: string }[];
 };
@@ -74,7 +76,8 @@ export function readSharedContext(raw: unknown): SharedContext | undefined {
   const candidate = raw as SharedContext;
   if (!['OFF', 'EMPTY', 'READY', 'UNAVAILABLE'].includes(candidate.status) || !Array.isArray(candidate.items)) return;
   if (candidate.items.some(item => !item || !item.ref || typeof item.ref.ref_id !== 'string' || typeof item.body !== 'string')) return;
-  return { status: candidate.status, items: candidate.items, progress: Array.isArray(candidate.progress) ? candidate.progress : [] };
+  return { status: candidate.status, items: candidate.items, coverage: candidate.coverage,
+    progress: Array.isArray(candidate.progress) ? candidate.progress : [] };
 }
 export type ProtectedVersion = { id: string; files: { file_id: string; relative_path: string;
   content_digest?: string; category?: string }[]; details_included?: boolean };

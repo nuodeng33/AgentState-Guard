@@ -41,6 +41,10 @@ class WorkService:
         # Pre-versioned output receipts omitted this optional field entirely.
         if operation == "run-artifact" and payload.get("artifact_id") is None:
             payload.pop("artifact_id", None)
+        if operation == "session-create":
+            for key in ("defer_start", "nickname"):
+                if not payload.get(key):
+                    payload.pop(key, None)
         if any(
             contains_sensitive_data(value)
             for value in payload.values()
@@ -334,6 +338,8 @@ class WorkService:
             }
             if task_id is not None and task_id not in graph:
                 raise WorkError("WORK_TASK_NOT_FOUND", 404)
+            if task_id:
+                self.require_manual_task(conn, task_id)
             if task_id and conn.execute("SELECT 1 FROM work_stage_completions WHERE task_id=?", (task_id,)).fetchone():
                 raise WorkError("WORK_STAGE_ALREADY_COMPLETED")
             if task_id is None and len(graph) >= 500:
@@ -473,9 +479,16 @@ class WorkService:
                  'provider': (evidence or {}).get('provider')}
         return {**cls._bump(conn, work_id, timestamp), 'task_id': task_id, 'stage': stage}
 
+    @staticmethod
+    def require_manual_task(conn, task_id):
+        # Keep the timeline and the reviewed evidence immutable, even after a stop.
+        if conn.execute("SELECT 1 FROM work_team_nodes WHERE task_id=?", (task_id,)).fetchone():
+            raise WorkError("STAGE_PLAN_CONTROLS_TASK")
+
     def complete_task(self, work_id, task_id, command: CompleteTask):
         def apply(conn, timestamp):
             self._work(conn, work_id, command.expected_revision)
+            self.require_manual_task(conn, task_id)
             if conn.execute("""SELECT 1 FROM work_stage_steps st JOIN work_stage_plans p ON p.id=st.plan_id
                 WHERE p.work_id=? AND p.state IN ('ACTIVE','HELD') AND st.task_id=?
                 AND st.state<>'COMPLETED'""", (work_id,task_id)).fetchone():
@@ -526,17 +539,11 @@ class WorkService:
                 for row in cursor
             ]
             completions = self._completions(conn, work_id)
-            planned = {row[0]: row[1:] for row in conn.execute("""
-                SELECT st.task_id,st.state,st.activated_at,COALESCE(NULLIF(s.nickname,''),s.provider),st.run_id,s.id
-                FROM work_stage_steps st JOIN work_sessions s ON s.id=st.session_id AND s.work_id=?
-                WHERE st.plan_id=(SELECT id FROM work_stage_plans WHERE work_id=? ORDER BY rowid DESC LIMIT 1)
-                """,(work_id,work_id))}
+            planned = self._planned_tasks(conn, work_id)
             for task in work["tasks"]:
                 task["stage"] = self._stage(task["id"], task["depends_on"], completions)
                 if task["id"] in planned:
-                    state,when,agent,run_id,session_id = planned[task["id"]]
-                    task["stage"].update(plan_state=state, activated_at=when, planned_agent=agent,
-                                         plan_run_id=run_id, planned_session_id=session_id)
+                    task["stage"].update(planned[task["id"]])
             work["artifacts"] = [
                 {
                     "id": row[0],
@@ -733,6 +740,25 @@ class WorkService:
                 "created_at": row[1],
             }
 
+    @staticmethod
+    def _planned_tasks(conn, work_id, *, team_task_id=None):
+        rows = conn.execute("""
+            SELECT st.task_id,st.state,st.activated_at,COALESCE(m.name,NULLIF(s.nickname,''),s.provider),
+                   st.run_id,s.id,m.plan_id
+            FROM work_stage_steps st JOIN work_sessions s ON s.id=st.session_id AND s.work_id=?
+            LEFT JOIN work_team_members m ON m.plan_id=st.plan_id AND m.session_id=s.id
+            WHERE (m.plan_id IS NOT NULL AND (? IS NULL OR st.task_id=?))
+               OR (? IS NULL AND st.plan_id=(
+                SELECT id FROM work_stage_plans WHERE work_id=? ORDER BY rowid DESC LIMIT 1))
+            """, (work_id, team_task_id, team_task_id, team_task_id, work_id))
+        planned = {}
+        for task_id, state, when, agent, run_id, session_id, team_id in rows:
+            planned[task_id] = dict(plan_state=state, activated_at=when, planned_agent=agent,
+                                    plan_run_id=run_id, planned_session_id=session_id)
+            if team_id:
+                planned[task_id]['team_id'] = team_id
+        return planned
+
     def task(self, work_id: str, task_id: str):
         with self.db.transaction(immediate=False) as conn:
             self._work(conn, work_id)
@@ -745,6 +771,7 @@ class WorkService:
             task = dict(zip((col[0] for col in cursor.description), row))
             task["depends_on"] = json.loads(task.pop("dependencies_json"))
             task["stage"] = self._stage(task_id, task["depends_on"], self._completions(conn, work_id))
+            task["stage"].update(self._planned_tasks(conn, work_id, team_task_id=task_id).get(task_id, {}))
             if task["stage"]["state"] == "COMPLETED":
                 saved = conn.execute("SELECT snapshot_json FROM work_stage_completions WHERE task_id=?", (task_id,)).fetchone()
                 task["stage"]["snapshot"] = json.loads(saved[0])

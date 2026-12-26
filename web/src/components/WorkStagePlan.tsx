@@ -4,10 +4,10 @@ import { canDispatch, executionBase, type WorkSession } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
 import type { ExecutionTarget, WorkRunActivity } from './WorkExecutionStatus';
 
-export type StageTask = {id:string; title:string; depends_on?:string[]; stage?:{state:string;requirement_version?:number|null}};
+export type StageTask = {id:string; title:string; depends_on?:string[]; stage?:{state:string;requirement_version?:number|null;team_id?:string}};
 type Choice = {task_id:string; session_id:string; instruction:string};
 type Step = Choice & {depends_on:string[]; state:string; reason_code?:string|null; run_id?:string|null};
-type Plan = {id:string; work_id?:string; state:string; revision:number; requirement_version:number; reason_code?:string|null; steps:Step[]};
+type Plan = {id:string; work_id?:string; state:string; revision:number; requirement_version:number; reason_code?:string|null; steps:Step[]; mode?:string};
 type Snapshot = {plan:Plan|null; work_revision:number};
 type Intent = {path:string; body:{request_id:string;expected_revision:number;requirement_version?:number;consent?:true;steps?:Choice[]}};
 type Props = {
@@ -15,7 +15,7 @@ type Props = {
   sessions:WorkSession[]; sessionLabel:(s:WorkSession)=>string; activity:WorkRunActivity[];
   onRevision:(revision:number)=>void; onOpenRun:(target:ExecutionTarget)=>void; onNewTask?:()=>void; onAddAgent?:(taskId:string)=>void;
 };
-const isActive = (plan:Plan|null) => plan?.state==='ACTIVE' || plan?.state==='HELD';
+const isActive = (plan:Plan|null) => plan?.state==='ACTIVE' || plan?.state==='HELD' || plan?.state==='PAUSED';
 
 export default function WorkStagePlan({client,workId,version,revision,visible,sharing,tasks,sessions,
   sessionLabel,activity,onRevision,onOpenRun,onNewTask,onAddAgent}:Props) {
@@ -35,7 +35,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
   const lock=useRef(false);
   const mounted=useRef(true);
   const reader=useRef(0);
-  const plan=snapshot?.plan || null;
+  const plan=snapshot?.plan?.mode==='TEAM' ? null : snapshot?.plan || null;
   const active=isActive(plan);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
   useEffect(()=>{
@@ -62,7 +62,8 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
   const session=(id:string)=>sessions.find(s=>s.id===id);
   const candidates=(id:string)=>sessions.filter(s=>s.work_id===workId && canDispatch(s) && (!s.task_id || s.task_id===id));
   const selected=new Map(choices.map(c=>[c.task_id,c]));
-  const rows=tasks.flatMap(t=>selected.has(t.id)?[{task:t,choice:selected.get(t.id)!}]:[]);
+  const manualTasks=tasks.filter(t=>!t.stage?.team_id);
+  const rows=manualTasks.flatMap(t=>selected.has(t.id)?[{task:t,choice:selected.get(t.id)!}]:[]);
   const missing=[...new Set(rows.flatMap(({task})=>(task.depends_on || []).filter(id=>!selected.has(id) && tasks.find(t=>t.id===id)?.stage?.state!=='COMPLETED')))];
   const ready=rows.length>0 && rows.length<=32 && rows.length===choices.length && !missing.length && rows.every(({task,choice})=>
     task.stage?.state!=='COMPLETED' && choice.instruction.trim() && candidates(task.id).some(s=>s.id===choice.session_id));
@@ -115,6 +116,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
       steps:rows.map(({choice})=>({...choice,instruction:choice.instruction.trim()}))}});
   }
   const showPlan=plan && (active || !editingNew);
+  if (snapshot?.plan?.mode==='TEAM' && isActive(snapshot.plan)) return null;
   return <section className="stage-plan" aria-label={l('Automatic dispatch plan','自动派工计划')}>
     <button type="button" className="stage-plan-toggle" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>
       <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="2.5" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="14" width="6" height="6" rx="1.5"/><path d="M6 10v4a3 3 0 0 0 3 3h6"/></svg>
@@ -142,7 +144,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
       </>}
       {snapshot && !showPlan && <><p>{review ? l('Review every assignment before authorizing it.','请逐项核对后授权。') :
         l('Select tasks. After authorization, each step starts when its prerequisites finish.','选择任务。授权后，前置任务完成时会自动派发下一步。')}</p>
-        {tasks.length===0 && onNewTask && <button type="button" onClick={onNewTask}>{l('Create task','创建任务')}</button>}
+        {manualTasks.length===0 && onNewTask && <button type="button" onClick={onNewTask}>{l('Create task','创建任务')}</button>}
         {review ? <><small>{l('Requirement','要求')} v{review.version} · {completedText}</small>
           <p>{sharing===true ? l('Later agents will receive excerpts of their direct predecessors’ output.','后续执行者会收到直接前置阶段的输出摘录。') :
             sharing===false ? l('Only task dependencies are shared. Earlier output text is omitted.','仅传递依赖关系，不附上前一阶段的输出正文。') :
@@ -155,7 +157,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
           })}</ol>{!reviewed && <p>{l('The work or selected sessions changed. Review it again.','工作或所选会话已变化，请返回重新核对。')}</p>}
           <div className="stage-plan-actions"><button type="button" className="desk-send" disabled={updating || !reviewed || unreadable || sharing===null} onClick={authorize}>{l('Authorize automatic dispatch','授权自动派工')}</button>
             <button type="button" disabled={updating} onClick={()=>setReview(null)}>{l('Edit plan','调整计划')}</button></div></>
-        : <><ul className="stage-task-picker">{tasks.map(t=>{
+        : <><ul className="stage-task-picker">{manualTasks.map(t=>{
           const c=selected.get(t.id), available=candidates(t.id);
           return <li key={t.id}><label><input type="checkbox" checked={Boolean(c)} disabled={updating||t.stage?.state==='COMPLETED'||(!c && choices.length>=32)}
             onChange={()=>revise(c?choices.filter(r=>r!==c):[...choices,{task_id:t.id,session_id:'',instruction:''}])}/>{t.title}

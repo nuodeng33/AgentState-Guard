@@ -1,4 +1,4 @@
-"""Advance only the fixed instructions and recipients the Work owner authorized."""
+"""Advance owner-defined stages or constrained steps proposed by a selected team lead."""
 
 import json
 from uuid import uuid4
@@ -28,6 +28,8 @@ class StagePlanMixin:
         plan = None
         if latest:
             plan = self._plan_row(latest[0], work_id)
+            if self._team_data(latest[0]):
+                plan["mode"] = "TEAM"
             plan.pop("sharing_json")
             cur = self.conn.execute(
                 """SELECT task_id,session_id,instruction,deps_json,state,reason_code,
@@ -58,13 +60,13 @@ class StagePlanMixin:
             "epoch", None
         )  # Reconnect validates the original physical identity.
         grant = json.loads(session["authorization_json"])
-        if not grant.get("consent") or not session["native_session_id"]:
+        if not grant.get("consent") or not (session["native_session_id"] or self._deferred_session(session)):
             raise WorkError("SESSION_RECONCILIATION_REQUIRED")
         frozen = digest(
             [
                 list(task),
                 session["id"],
-                session["native_session_id"],
+                grant["request_id"] if grant.get("on_demand") else session["native_session_id"],
                 session["read_only"],
                 identity,
             ]
@@ -107,6 +109,7 @@ class StagePlanMixin:
             )
             for step in command.steps:
                 task_id, sid = str(step.task_id), str(step.session_id)
+                self.work.require_manual_task(conn, task_id)
                 reject_sensitive(step.instruction)
                 session, deps, fingerprint = self._stage_selection(
                     work_id, task_id, sid
@@ -143,6 +146,8 @@ class StagePlanMixin:
     def revoke_stage_plan(self, work_id, plan_id, command):
         def apply(conn, timestamp):
             plan = self._plan_row(plan_id, work_id)
+            if self._team_data(plan_id):
+                raise WorkError("TEAM_CONTROL_REQUIRED")
             if plan["revision"] != command.expected_revision:
                 raise WorkError("STAGE_PLAN_REVISION_CONFLICT")
             if plan["state"] not in ("ACTIVE", "HELD"):
@@ -182,6 +187,8 @@ class StagePlanMixin:
         session, _, fingerprint = self._stage_selection(
             work_id, task_id, step["session_id"]
         )
+        if self._team_data(plan_id):
+            self._check_team_member(plan_id,session)
         if fingerprint != step["approval_digest"]:
             raise WorkError("STAGE_PLAN_INPUT_CHANGED")
         if self.conn.execute(
@@ -270,11 +277,20 @@ class StagePlanMixin:
                 "SELECT state,run_id FROM work_stage_steps WHERE plan_id=? AND task_id=?",
                 key,
             ).fetchone()
+            team = self._team_data(plan_id)
+            if team and self._plan_row(plan_id,work_id)["state"] != "ACTIVE":
+                return
             if state == "RUNNING":
                 run = self.one("work_runs", run_id, work_id)
+                if team and run["dispatch_state"] == "NOT_SENT" and run["reason_code"] == "RUN_NOT_DISPATCHED":
+                    self.reset_unsent_step(plan_id,task_id)
+                    return
                 if run["state"] == "COMPLETED":
+                    if team:
+                        self._stage_guard(work_id,plan_id,task_id)
+                    timestamp = now()
                     self.work.complete_stage(
-                        conn, work_id, task_id, now(), run_id=run_id
+                        conn, work_id, task_id, timestamp, run_id=run_id
                     )
                     conn.execute(
                         "UPDATE work_stage_steps SET state='COMPLETED',reason_code='STAGE_COMPLETED' WHERE plan_id=? AND task_id=?",
@@ -284,6 +300,9 @@ class StagePlanMixin:
                         "UPDATE work_stage_plans SET revision=revision+1 WHERE id=?",
                         (plan_id,),
                     )
+                    if team:
+                        self.finish_team_step(work_id,plan_id,task_id,run,timestamp)
+                        return
                     if not conn.execute(
                         "SELECT 1 FROM work_stage_steps WHERE plan_id=? AND state<>'COMPLETED'",
                         (plan_id,),
@@ -292,6 +311,8 @@ class StagePlanMixin:
                             "UPDATE work_stage_plans SET state='COMPLETED',reason_code='STAGE_PLAN_COMPLETED' WHERE id=? AND state='ACTIVE'",
                             (plan_id,),
                         )
+                elif team and run["state"] == "FAILED":
+                    self.record_failed_worker(work_id, plan_id, task_id, run, now())
                 elif run["state"] in (*TERMINAL, "UNCERTAIN"):
                     raise WorkError(run["reason_code"])
                 return
@@ -312,8 +333,9 @@ class StagePlanMixin:
                 if (
                     busy
                     or conn.execute(
-                        "SELECT 1 FROM work_stage_steps WHERE plan_id=? AND session_id=? AND state IN ('STARTING','RUNNING')",
-                        (plan_id, step["session_id"]),
+                        """SELECT 1 FROM work_stage_steps st JOIN work_sessions s ON s.id=st.session_id
+                           WHERE st.plan_id=? AND s.scope_id=? AND st.state IN ('STARTING','RUNNING')""",
+                        (plan_id, session["scope_id"]),
                     ).fetchone()
                 ):
                     return
@@ -336,7 +358,7 @@ class StagePlanMixin:
             requirement_version=plan["requirement_version"],
             input=step["instruction"],
         )
-        wake = self.prepare_dispatch(work_id, step["session_id"], command)
+        wake = self.prepare_dispatch(work_id, step["session_id"], command, plan_step=key)
         current = self.one("work_sessions", step["session_id"], work_id)
         if current["state"] == "CONNECTING":
             return
@@ -354,6 +376,8 @@ class StagePlanMixin:
         from .service import now
 
         with self.db.transaction() as conn:
+            if self._team_data(plan_id) and self._plan_row(plan_id,work_id)["state"] != "ACTIVE":
+                return
             step = conn.execute(
                 "SELECT state FROM work_stage_steps WHERE plan_id=? AND task_id=?",
                 (plan_id, task_id),

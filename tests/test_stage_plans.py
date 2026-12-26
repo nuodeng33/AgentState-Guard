@@ -164,7 +164,7 @@ def test_sequential_plan_waits_for_answer_and_seals_the_exact_file_version(
         from agentguard.work import retrieval
 
         monkeypatch.setattr(
-            retrieval, "_similarities", lambda texts, query: [1.0] * len(texts)
+            retrieval, "_similarities", lambda texts, query, **_: [1.0] * len(texts)
         )
         with case.runtime.service() as svc:
             svc.set_sharing(

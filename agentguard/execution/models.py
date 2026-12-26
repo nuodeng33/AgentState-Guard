@@ -18,6 +18,26 @@ class CreateSession(Command):
     binding_id: str | None = Field(default=None, max_length=96)
     read_only: bool = False
     control_consent: Literal[True]
+    defer_start: bool = Field(default=False, strict=True)
+    nickname: str = Field(default='', max_length=120)
+
+
+class StartTeam(Command):
+    expected_revision: int = Field(strict=True, ge=1)
+    requirement_version: int = Field(strict=True, ge=1)
+    goal: str = Field(min_length=1, max_length=4000, pattern=r'\S')
+    criteria: str = Field(min_length=1, max_length=2000, pattern=r'\S')
+    session_ids: list[UUID] = Field(min_length=2, max_length=8)
+    lead_session_id: UUID | None = None
+    max_rounds: int = Field(default=3, strict=True, ge=1, le=8)
+    consent: bool = Field(strict=True)
+
+    @field_validator('consent')
+    @classmethod
+    def require_team_authorization(cls, value):
+        if not value:
+            raise ValueError('Explicit authorization is required')
+        return value
 
 
 class WorkSharing(Command):

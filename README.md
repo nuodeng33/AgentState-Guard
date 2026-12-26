@@ -2,6 +2,14 @@
 
 Local-first environment state guard for AI development environments.
 
+## 2026-12-26 · 自主协作开发预览
+
+打开工作主卡，在「派工 → 自主协作」里写下目标，勾选这次能用的成员，核对权限后启动。可以让多个 Codex 会话配合，也可以让 Windows DeepSeek Harness 带队做文本分工和复核。默认 3 轮，最多 8 轮。普通任务仍可直接派给一个人。
+
+带队人拆分任务，独立的分支可并行。每张卡保留执行者、运行和交接记录。复核未通过时，团队在授权轮次内自动返工，完成后保存最终成果。待审批、回执不明或达到上限时，工作台会提示需要处理的那一步。
+
+[协作示例、断点与共享规则](docs/WORK_TEAMS.md) · [更新记录](docs/CHANGELOG.md) · [开发分支](https://github.com/nuodeng33/AgentState-Guard/tree/fix/windows-native-install)
+
 ## 2026-11-29 · Work 协作开发预览
 
 工作主卡向下连接各个阶段。每张卡显示执行者、当前状态、输出和下一步。需要回答或审批的运行可以直接打开。完成的阶段留在原位，前置阶段都完成后，后续阶段才展开。

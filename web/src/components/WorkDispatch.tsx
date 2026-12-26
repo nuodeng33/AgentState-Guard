@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiActionError, type ApiClient } from '../api/client';
+import { teamInProgress, type WorkTeam } from '../api/team';
 import {
   canDispatch, dispatchEndpoint, executionBase, normalizeSession, readSharedContext, runIsActive, type ExecutionContextRef,
   type ExecutionPage, type SharedContext, type StartRunCommand, type WorkSession,
@@ -7,6 +8,7 @@ import {
 import { useI18n } from '../i18n/I18nProvider';
 import WorkSharedContext from './WorkSharedContext';
 import WorkStagePlan, {type StageTask} from './WorkStagePlan';
+import TeamPanel, {type TeamDraft} from './TeamPanel';
 import DispatchWakeStatus, { dispatchFailure, wakeLabel, type WakeKind } from './DispatchWakeStatus';
 import { formatDateTime } from '../i18n/format';
 import type { ExecutionTarget, WorkRunActivity } from './WorkExecutionStatus';
@@ -22,6 +24,7 @@ const freshRow = (): Assignment => ({ key: crypto.randomUUID(), session: '', tex
 
 // A late receipt belongs to its original Work even after the operator navigates away.
 export class DispatchDrafts {
+  readonly teams = new Map<string, TeamDraft>();
   private values = new Map<string, Draft>();
   private listeners = new Set<() => void>();
   get(work: string, version: number) {
@@ -57,10 +60,13 @@ function Mark({name}:{name:keyof typeof marks}) {
 }
 
 export default function WorkDispatch({ client, workId, version, revision, drafts, tasks, artifacts, visible,
+  requirement = '', onOpenArtifact, teamOpener, onTeamChange,
   onCreate, onAgents, onManageSessions, onOpenRun, onRevision, onNewTask, onParticipants, opener, activity }: {
   client: ApiClient; workId: string; version: number; revision: number; drafts: DispatchDrafts;
   tasks: StageTask[]; artifacts: { id: string; title: string; version: number }[];
-  visible: boolean; onCreate: (taskId?: string, fromSession?: WorkSession) => void; onAgents: () => void;
+  visible: boolean; onCreate: (taskId?: string, fromSession?: WorkSession, forTeam?: boolean) => void; onAgents: () => void;
+  requirement?: string; onOpenArtifact?: (id:string,version:number)=>void; teamOpener?:number;
+  onTeamChange?: (workId:string,team:WorkTeam|null)=>void;
   onOpenRun: (target: ExecutionTarget) => void; onRevision: (revision: number) => void;
   onManageSessions: () => void; activity: WorkRunActivity[];
   onNewTask?: () => void;
@@ -84,6 +90,14 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   const [confirmation, setConfirmation] = useState<string[] | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [customizing, setCustomizing] = useState(false);
+  const [teamOpen,setTeamOpen] = useState(false);
+  const [reservation,setReservation] = useState<{workId:string;ids:string[]} | null>(null);
+  const reserved = reservation?.workId === workId ? reservation.ids : [];
+  function updateTeam(id:string,team:WorkTeam|null) {
+    setReservation(teamInProgress(team) ? {workId:id,ids:team.session_ids} : null);
+    onTeamChange?.(id,team);
+  }
+  useEffect(() => { if (teamOpener) setTeamOpen(true); },[teamOpener]);
   const input = useRef<HTMLTextAreaElement>(null);
   const alive = useRef(true); const [sharingError, setSharingError] = useState(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -95,17 +109,18 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   const fixed = draft.rows.some(row => row.command && !row.run);
   const stale = draft.version !== version;
   const opts: DispatchObject[] = [
-    ...tasks.map(task => ({ kind: 'task' as const, id: task.id, label: task.title })),
+    ...tasks.filter(task=>!task.stage?.team_id).map(task => ({ kind: 'task' as const, id: task.id, label: task.title })),
     ...artifacts.map(item => ({ kind: 'artifact' as const, id: item.id, version: item.version, label: item.title })),
   ];
   if (draft.object && !opts.some(item => item.kind === draft.object?.kind && item.id === draft.object.id && item.version === draft.object.version)) opts.push(draft.object);
   const objectKey = (obj?: DispatchObject) => obj ? [obj.kind,obj.id,obj.version ?? ''].join(':') : '';
   const refs: ExecutionContextRef[] = draft.object && draft.object.kind !== 'task'
     ? [{ kind: draft.object.kind, ref_id: draft.object.id, ...(draft.object.version ? {version: draft.object.version} : {}) }] : [];
-  const eligible = sessions.filter(item => canDispatch(item) && !activity.some(run=>run.session_id===item.id && runIsActive(run.state)) &&
+  const eligible = sessions.filter(item => !reserved.includes(item.id) && canDispatch(item) && !activity.some(run=>run.session_id===item.id && runIsActive(run.state)) &&
     (draft.object?.kind !== 'task' || item.task_id === draft.object.id));
   function chooseObject(object?: DispatchObject) {
     if (fixed || busyLock.current) return;
+    setTeamOpen(false);
     edit(old => ({ ...old, object, rows: old.rows.filter(row => !row.run).map(row => ({
       ...row, preview: undefined, error: undefined,
       session: object?.kind === 'task' && sessions.find(item => item.id === row.session)?.task_id !== object.id ? '' : row.session,
@@ -287,10 +302,18 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   }
   return <section className="desk-command" aria-label={l('Work coordination','工作协作')}>
     <header><h2>{l('Dispatch work','派工')}</h2>
-      <button type="button" className="desk-add" disabled={busy} onClick={()=>onCreate(draft.object?.kind==='task'?draft.object.id:undefined)}>
+      {teamOpen && reserved.length>0 ? <small>{zh?'已授权 '+reserved.length+' 人':reserved.length+' authorized agents'}</small> :
+      <button type="button" className="desk-add" disabled={busy} onClick={()=>teamOpen ?
+        onCreate(undefined,undefined,true) : onCreate(draft.object?.kind==='task'?draft.object.id:undefined)}>
         <span aria-hidden="true">＋ </span>{l('Add agent','加入 Agent')}
-      </button>
+      </button>}
     </header>
+    <TeamPanel key={workId} client={client} workId={workId} version={version} revision={revision}
+      visible={visible} requirement={requirement} memory={drafts.teams} sessions={sessions} activity={activity}
+      expanded={teamOpen} setExpanded={setTeamOpen} sessionName={participantName} onRevision={onRevision} onTeamChange={updateTeam}
+      sharing={sharing} ready={catalogState==='ready' && !grantBusy && !busy && !fixed}
+      onCreate={from=>onCreate(undefined,from,true)} onOpenRun={onOpenRun} onOpenArtifact={onOpenArtifact}/>
+    <div hidden={teamOpen}>
     <ol className="dispatch-route" aria-label={l('Dispatch steps','派工步骤')}>
       {([['person',l('Choose agent','派给谁')],['write',l('Give instructions','做什么')],['send',l('Confirm dispatch','确认派发')]] as const).map(([icon,label],index)=>
         <li key={icon} aria-current={index===step?'step':undefined} className={index<step?'dispatch-done':undefined}>
@@ -310,7 +333,8 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
         const task = tasks.find(task=>task.id===item.task_id);
         const name = participantName(item);
         const needsTaskSession = draft.object?.kind === 'task' && draft.object.id !== item.task_id;
-        const readyHere = canDispatch(item) && (!executing || needsTaskSession);
+        const inTeam = reserved.includes(item.id);
+        const readyHere = !inTeam && canDispatch(item) && (!executing || needsTaskSession);
         const readiness = item.dispatch_readiness;
         const connectionLabel = readiness?.state === 'CAN_START' && readiness.source_kind
           ? wakeLabel(readiness.source_kind, zh) : stateName(readiness?.state === 'UNAVAILABLE' ? 'UNAVAILABLE' : item.status);
@@ -324,7 +348,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
           onClick={()=>{ if (needsTaskSession) onCreate(draft.object!.id,item); else toggleRecipient(item.id); }}>
           <span aria-hidden="true" className="dispatch-monogram">{(item.nickname || item.provider || 'A').slice(0,1).toUpperCase()}</span>
           <span className="dispatch-person-copy"><strong>{name}</strong>
-          <small>{needsTaskSession && readyHere ? l('Set up for this task','为此任务接入') : (task?.title || l('Entire work','整个工作'))+' · '+(executing ? stateName(executing.state) : connectionLabel)}</small></span>
+          <small>{inTeam ? l('Reserved by team','自主协作中') : needsTaskSession && readyHere ? l('Set up for this task','为此任务接入') : (task?.title || l('Entire work','整个工作'))+' · '+(executing ? stateName(executing.state) : connectionLabel)}</small></span>
         </button>;
       })}
       {participants.length>6 && <button type="button" onClick={()=>setAllParticipants(!allParticipants)}>{allParticipants?l('Show fewer','收起'):l('Show all','全部成员')+' · '+participants.length}</button>}
@@ -374,19 +398,26 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       <button type="button" className="desk-send" disabled={busy||!confirmation.every(key=>ready.some(row=>row.key===key&&valid(row)))} onClick={()=>void dispatch(confirmation)}><Mark name="send"/> {l('Confirm dispatch','确认派发')}</button>
       <button type="button" onClick={()=>setConfirmation(null)}>{l('Edit assignments','调整分工')}</button></div>}
     {ready.length===0 && <button type="button" className="desk-send" onClick={()=>edit(old=>({...old,instruction:'',version,rows:[freshRow()]}))}>{l('New instruction','下一条指令')}</button>}
+    </div>
     {catalogState==='error' && <small>{l('Could not load recipients.','接收者暂未读到。')} <button type="button" onClick={()=>setRefresh(n=>n+1)}>{l('Reload recipients','重新读取接收者')}</button></small>}
     {more && <button type="button" disabled={catalogState==='loading'} onClick={()=>setPage(n=>n+1)}>{l('More sessions','更多会话')}</button>}
-    <WorkStagePlan key={workId} client={client} workId={workId} version={version} revision={revision} visible={visible} sharing={sharing}
+    <div hidden={teamOpen || reserved.length>0}>
+    <WorkStagePlan key={workId} client={client} workId={workId} version={version} revision={revision} visible={visible && !teamOpen && !reserved.length} sharing={sharing}
       tasks={tasks} sessions={sessions} sessionLabel={participantName} activity={activity} onOpenRun={onOpenRun} onRevision={onRevision} onNewTask={onNewTask} onAddAgent={onCreate}/>
+    </div>
     <div className="dispatch-options">
-      {ready.length>1 && <button type="button" aria-expanded={customizing} disabled={busy||fixed} onClick={()=>setCustomizing(!customizing)}>{l('Individual instructions','分别写分工')}</button>}
-      {ready.length>1 && <button type="button" disabled={busy||fixed||stale||!draft.instruction.trim()||!ready.every(valid)} onClick={()=>void plan()}>{l('Draft division with AI','请 AI 起草分工')}</button>}
+      {!teamOpen && ready.length>1 && <button type="button" aria-expanded={customizing} disabled={busy||fixed} onClick={()=>setCustomizing(!customizing)}>{l('Individual instructions','分别写分工')}</button>}
+      {!teamOpen && ready.length>1 && <button type="button" disabled={busy||fixed||stale||!draft.instruction.trim()||!ready.every(valid)} onClick={()=>void plan()}>{l('Draft division with AI','请 AI 起草分工')}</button>}
       {finished.length>0 && <details className="dispatch-recent"><summary>{l('Recent execution results','最近执行结果')} · {finished.length}</summary>
         <ul className="dispatch-activity">{finished.map(activityButton)}</ul></details>}
       <details><summary>{l('Connections and sharing','接入与共享')}</summary>
         {sessions.some(s=>s.status==='DISCONNECTED' && !canDispatch(s)) && <button type="button" onClick={onManageSessions}>{l('Reconnect a session','重连已有会话')}</button>}
         <button type="button" className="desk-add" onClick={onAgents}>{l('Link an observed agent','关联已发现的 Agent')}</button>
         <label><input type="checkbox" checked={sharing===true} disabled={sharing===null||busy||fixed||grantBusy} onChange={()=>void grant()}/>{l('Automatically send relevant excerpts and progress from this work to its agents','允许自动向执行者发送此工作的相关资料与进度')}</label>
+        <small>{l('The local vector index belongs to this work. Turning sharing off clears the index and keeps the original material.',
+          '本地向量索引按工作隔离。关闭共享时清除索引，原资料保留。')}</small>
+        {reserved.length>0 && <p>{l('Changing sharing pauses future team assignments. A new team authorization will be needed.',
+          '更改共享设置会暂停团队的后续派工，需按新权限重新授权。')}</p>}
         {sharingError && <button type="button" onClick={()=>setRefresh(n=>n+1)}>{l('Reload sharing setting','重新读取共享设置')}</button>}
       </details>
     </div>

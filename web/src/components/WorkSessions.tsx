@@ -19,6 +19,7 @@ import WorkJoinCatalog, {applicationName, canRequestManagedSession, DSH_TEXT_STO
 import type {ConnectionSource} from '../pages/EnvironmentSourceControls';
 import WorkRunContext, { type RunContextChoice } from './WorkRunContext';
 import type { ExecutionTarget } from './WorkExecutionStatus';
+import { teamInProgress, type WorkTeam } from '../api/team';
 
 type PendingCommand = { signature: string; payload: Record<string, unknown>; path?: string };
 export type WorkSessionMemory = {
@@ -30,15 +31,16 @@ export type WorkSessionMemory = {
 };
 export const createWorkSessionMemory = (): WorkSessionMemory => ({ drafts: new Map(), commands: new Map(), contexts: new Map(), requirements: new Map(), pendingInstructions: new Map() });
 
-export type SessionSetup = { taskId?: string; applicationId?: string; scopeId?: string; storeId?: string };
+export type SessionSetup = { taskId?: string; applicationId?: string; scopeId?: string; storeId?: string; forTeam?: boolean };
 
 type Props = {
   client: ApiClient; workId: string; revision: number; requirementVersion: number;
-  tasks: { id: string; title: string }[]; visible?: boolean; memory: WorkSessionMemory;
+  tasks: { id: string; title: string; stage?:{team_id?:string} }[]; visible?: boolean; memory: WorkSessionMemory;
   onClose: () => void; onRevision: (revision: number) => void;
   onOpenRequirement: (version: number) => void;
   onDelivery?: (output: WorkRunOutput) => void;
   target?: ExecutionTarget | null;
+  team?: WorkTeam | null;
   onObserved?: (agentId?:string)=>void;
   setup?: SessionSetup | null;
   artifacts?: { id: string; title: string; version: number }[];
@@ -48,10 +50,10 @@ type Props = {
 
 export type WorkRunOutput = { sessionId: string; run: ExecutionRun; events: RunEvent[]; omitted: number };
 type EventHistory = { after: number; events: RunEvent[]; omitted: number };
-type CreateDraft = { application_id: string; store_id: string; scope_id: string; task_id: string;
+type CreateDraft = { application_id: string; store_id: string; scope_id: string; task_id: string; nickname: string; defer_start: boolean;
   mode: 'NEW' | 'CONTINUE'; binding_id: string; read_only: boolean; control_consent: boolean };
 const emptyCreate: CreateDraft = { application_id: '', store_id: '', scope_id: '', task_id: '',
-  mode: 'NEW', binding_id: '', read_only: true, control_consent: false };
+  mode: 'NEW', binding_id: '', read_only: true, control_consent: false, nickname:'', defer_start:false };
 type Question = { id: string; header: string; question: string; secret: boolean;
   options: { label: string; description: string }[] };
 const displayCode = (value: unknown) => typeof value === 'string' && /^[A-Z0-9_]{1,64}$/.test(value) ? value : '';
@@ -90,12 +92,13 @@ function questionsFor(payload: Record<string, unknown>): Question[] {
 }
 
 export default function WorkSessions({ client, workId, revision, requirementVersion, tasks, visible = true,
-  memory, onClose, onRevision, onOpenRequirement, onDelivery, target, setup, onObserved, artifacts = [], protectionCommand, onProtectionCommandChange }: Props) {
+  memory, onClose, onRevision, onOpenRequirement, onDelivery, target, setup, team, onObserved, artifacts = [], protectionCommand, onProtectionCommandChange }: Props) {
   const { locale } = useI18n(); const zh = locale === 'zh-CN';
   const label = (en: string, cn: string) => zh ? cn : en;
   const [items, setItems] = useState<WorkSession[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [session, setSession] = useState<WorkSession | null>(null);
+  const teamReserved = !!session && teamInProgress(team) && team.session_ids.includes(session.id);
   const [runs, setRuns] = useState<ExecutionRun[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
   const [run, setRun] = useState<ExecutionRun | null>(null);
@@ -114,7 +117,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     lastSetup.current=setup;
     setSelected(null); setSession(null); setRunId(null); setRun(null); setCreateOpen(true);
     setCreation({...emptyCreate, task_id:setup.taskId || '', application_id:setup.applicationId || '',
-      scope_id:setup.scopeId || '', store_id:setup.storeId || ''});
+      scope_id:setup.scopeId || '', store_id:setup.storeId || '', defer_start:Boolean(setup.forTeam)});
   }, [visible, setup]);
   const [applications, setApplications] = useState<DiscoveryApplication[]>([]);
   const [sources,setSources] = useState<ConnectionSource[]>([]);
@@ -156,6 +159,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const draftKey = `${workId}:${selected ?? ''}`;
   const safeError = (err: unknown) => {
     const reason = err instanceof ApiActionError || err instanceof ApiRequestError ? displayCode(err.reasonCode) : '';
+    if (reason === 'TEAM_MEMBER_RESERVED') return dispatchFailure(reason,zh);
     return `${label('The action was not confirmed. Retry the same action.', '操作尚未确认，可重试同一操作。')}${reason ? ` ${reason}` : ''}`;
   };
   const statusLabel = (status: string) => ({
@@ -435,17 +439,20 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     const fields = { expected_revision: currentRevision.current, application_id: application.id, store_id: selectedStoreId,
       scope_id: scope.id, task_id: creation.task_id || null, mode: creation.mode,
       binding_id: creation.mode === 'CONTINUE' ? creation.binding_id : null,
+      ...(creation.nickname.trim() ? {nickname:creation.nickname.trim()} : {}),
+      ...(creation.mode === 'NEW' && !creation.task_id && creation.defer_start ? {defer_start:true} : {}),
       read_only: textReview || creation.read_only, control_consent: true };
     await perform(`${workId}:create`, fields, `${executionBase(workId)}/sessions`, result => {
       if (typeof result.revision === 'number') callbacks.current.onRevision(result.revision);
       setCreateOpen(false); setCreation(emptyCreate);
+      if (setup?.forTeam) { onClose(); return; }
       if (typeof result.session_id === 'string') setSelected(result.session_id);
       setRefresh(value => value + 1);
     });
   }
   async function startRun(event: FormEvent) {
     event.preventDefault();
-    if (!session || !canDispatch(session) || !input.trim() ||
+    if (!session || teamReserved || !canDispatch(session) || !input.trim() ||
       inputRequirement !== requirementVersion || queueBlock.occupied || queueBlock.uncertain || queueBlock.unavailable || runs.some(item => runIsActive(item.status)) || run && runIsActive(run.status)) return;
     const target = session.id;
     const wake = session.dispatch_readiness?.state === 'CAN_START' && session.dispatch_readiness.source_kind;
@@ -546,15 +553,15 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       {error && <p role="alert" className="work-sessions-error">{error}</p>}
       {loading && <p role="status">{label('Loading records', '正在读取记录')}</p>}
       {!selected && <>
-        <div className="work-sessions-actions"><button type="button" onClick={() => setCreateOpen(value => !value)} aria-expanded={createOpen}>{label('Create session', '创建会话')}</button></div>
+        {!setup?.forTeam && <div className="work-sessions-actions"><button type="button" onClick={() => setCreateOpen(value => !value)} aria-expanded={createOpen}>{label('Create session', '创建会话')}</button></div>}
         {createOpen && <form className="work-session-create" onSubmit={createSession}>
-          <h3>{label('Create session', '创建会话')}</h3>
+          <h3>{setup?.forTeam ? label('Connect a team member', '接入团队成员') : label('Create session', '创建会话')}</h3>
           {catalogError && <p role="alert">{catalogError}</p>}
           <WorkJoinCatalog client={client} apps={applications} sources={sources} busy={busy || Boolean(scopeCommand)}
             onChanged={()=>setRefresh(value=>value+1)} onObserved={onObserved}/>
           {sourceReadFailed && <small>{label('Source state unavailable. Reload to check environment connections.', '环境状态暂不可用，可刷新后检查连接。')}</small>}
           <h4>{label('Managed connection candidates', '可申请受管的程序')}</h4>
-          <label>{label('Application', '应用')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.application_id} onChange={event => setCreation(old => ({ ...emptyCreate, task_id: old.task_id, application_id: event.target.value }))}>
+          <label>{label('Application', '应用')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.application_id} onChange={event => setCreation(old => ({ ...emptyCreate, task_id: old.task_id, application_id: event.target.value, nickname:old.nickname, defer_start:old.defer_start }))}>
             <option value="">{label('Select application', '选择应用')}</option>
             {applications.filter(item=>canRequestManagedSession(item,sources)).map(item => <option key={item.id} value={item.id}>{applicationName(item)} · {item.provider === 'DEEPSEEK_HARNESS' ? label('Text review','文本复核')+' · ' : ''}{item.source_id} · {item.path} · {item.status}</option>)}
           </select></label>
@@ -579,10 +586,13 @@ export default function WorkSessions({ client, workId, revision, requirementVers
               if (selectedId) setCreation(old => ({ ...old, scope_id: selectedId }));
             }} />}
 
+          <label>{label('Agent name (optional)', '成员名称（可选）')}<input type="text" value={creation.nickname} maxLength={120}
+            placeholder={label('e.g. Caption editor', '如 字幕校对')} onChange={event => setCreation(old => ({...old,nickname:event.target.value}))}/></label>
+          {setup?.forTeam ? <small>{label('Creates a new session for this entire work. Choose it on the team before starting.', '为整个工作新建会话。加入后，在自主协作中勾选本次成员。')}</small> :
           <label>{label('Task (optional)', '任务（可选）')}<select value={creation.task_id} onChange={event => setCreation(old => ({ ...old, task_id: event.target.value }))}>
-            <option value="">{label('Whole work', '整个工作')}</option>{tasks.map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
-          </select></label>
-          {!textReview && <fieldset className="work-session-modes"><legend>{label('Context', '上下文')}</legend>
+            <option value="">{label('Whole work', '整个工作')}</option>{tasks.filter(task=>!task.stage?.team_id).map(task => <option key={task.id} value={task.id}>{task.title}</option>)}
+          </select></label>}
+          {!textReview && !setup?.forTeam && <fieldset className="work-session-modes"><legend>{label('Context', '上下文')}</legend>
             {(['NEW', 'CONTINUE'] as const).map(mode => <label key={mode}><input type="radio" name={`session-mode-${workId}`} checked={creation.mode === mode}
               onChange={() => setCreation(old => ({ ...old, mode, binding_id: '' }))} />{mode === 'NEW' ? label('New', '全新') : label('Continue existing', '继续已有会话')}</label>)}
           </fieldset>}
@@ -592,10 +602,14 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           </select></label>}
           {creation.mode === 'CONTINUE' && bindingMore && <button type="button" disabled={catalogBusy} onClick={() => void loadMoreCatalog('bindings')}>{label('Load more existing sessions', '加载更多已有会话')}</button>}
           <label className="work-session-check"><input type="checkbox" disabled={textReview} checked={textReview || creation.read_only} onChange={event => setCreation(old => ({ ...old, read_only: event.target.checked }))} />{label('Read only', '只读')}</label>
+          {creation.mode === 'NEW' && !creation.task_id && <label className="work-session-check">
+            <input type="checkbox" checked={creation.defer_start} onChange={event => setCreation(old => ({...old,defer_start:event.target.checked,control_consent:false}))}/>
+            {label('Start on first dispatch', '首次派工时再启动')}</label>}
           <label className="work-session-check"><input type="checkbox" required checked={creation.control_consent} onChange={event => setCreation(old => ({ ...old, control_consent: event.target.checked }))} />{label('Allow ASG to manage this session', '允许 ASG 管理此会话')}</label>
-          <footer><button type="button" onClick={() => setCreateOpen(false)}>{label('Close', '关闭')}</button><button disabled={busy || catalogBusy || !createReady}>{label('Create', '创建')}</button></footer>
+          <footer><button type="button" onClick={() => setup?.forTeam ? onClose() : setCreateOpen(false)}>{label('Close', '关闭')}</button><button disabled={busy || catalogBusy || !createReady}>{label('Create', '创建')}</button></footer>
         </form>}
         {createOpen && <ProjectConnectionCatalog client={client} disabled={busy || Boolean(scopeCommand)} onRegistered={() => setRefresh(value => value + 1)} />}
+        {!setup?.forTeam && <>
         {!loading && !items.length && <p>{label('No managed sessions', '暂无受管会话')}</p>}
         <div className="work-session-list">{items.map(item => <button type="button" key={item.id} onClick={() => { setSelected(item.id); setCreateOpen(false); setRunId(null); }}>
           <strong>{item.nickname || `${item.provider} · ${item.native_session_id || item.id}`}</strong><span>{statusLabel(item.status)}{item.read_only ? ` · ${label('Read only', '只读')}` : ''}</span>
@@ -604,14 +618,17 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           {item.reason_code && <small>{displayCode(item.reason_code)}</small>}
         </button>)}</div>
         {hasMore && <button type="button" disabled={loading} onClick={() => void loadSessions(true)}>{label('Load more sessions', '加载更多会话')}</button>}
+        </>}
       </>}
       {selected && session && <>
         <div className="work-session-meta"><SessionNicknameEditor client={client} workId={workId} sessionId={session.id} disabled={busy} onChanged={() => { setRefresh(value => value + 1); }} /><strong>{session.provider}</strong><span>{statusLabel(session.status)}</span><span>{session.read_only ? label('Read only', '只读') : session.capabilities.write ? label('Writes allowed by policy', '写入受策略控制') : label('Writes unavailable', '写入不可用')}</span>
           {session.connection_state && <span>{displayCode(session.connection_state)}</span>}
           <code>{session.native_session_id || session.id}</code>{session.reason_code && <small>{displayCode(session.reason_code)}</small>}
           {session.status === 'DISCONNECTED' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${session.id}:connect`, { expected_revision: session.revision, control_consent: true }, `${executionBase(workId)}/sessions/${encodeURIComponent(session.id)}/connect`, () => { setRefresh(value => value + 1); })}>{label('Connect session', '连接会话')}</button>}
-          <button type="button" disabled={busy || active || session.status === 'ARCHIVED'} onClick={() => void perform(`${workId}:${session.id}:archive`, { expected_revision: session.revision }, `${executionBase(workId)}/sessions/${encodeURIComponent(session.id)}/archive`, () => { setSelected(null); setRunId(null); setRefresh(value => value + 1); })}>{label('Archive session', '归档会话')}</button>
+          <button type="button" disabled={busy || active || teamReserved || session.status === 'ARCHIVED'} onClick={() => void perform(`${workId}:${session.id}:archive`, { expected_revision: session.revision }, `${executionBase(workId)}/sessions/${encodeURIComponent(session.id)}/archive`, () => { setSelected(null); setRunId(null); setRefresh(value => value + 1); })}>{label('Archive session', '归档会话')}</button>
         </div>
+        {teamReserved ? <p role="status">{label('Assigned to the team. New tasks come from the lead until this team ends.',
+          '该成员正参与自主协作。协作结束前，后续任务由带队人分配。')}</p> : <>
         <form className="work-run-input" onSubmit={startRun}>
           <div className="work-run-input-heading"><label htmlFor={`run-input-${session.id}`}>{label('Execution input', '本次输入')}</label><button type="button" onClick={() => onOpenRequirement(inputRequirement)}>{label('Requirement', '要求')} v{inputRequirement}</button></div>
           {inputRequirement !== requirementVersion && <div className="work-requirement-warning" role="status">
@@ -650,6 +667,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             handledPromotions.current.add(promotionKey);
             rememberedRuns.current.set(session.id, nextRunId); setRefresh(value => value + 1);
           }} />
+        </>}
         <h3>{label('Execution records', '执行记录')}</h3>
         {!runs.length && !loading && <p>{label('No executions', '暂无执行')}</p>}
         <div className="work-run-list">{runs.map(item => <button type="button" key={item.id} aria-pressed={runId === item.id} onClick={() => { rememberedRuns.current.set(session.id, item.id); setRunId(item.id); setRun(null); }}>

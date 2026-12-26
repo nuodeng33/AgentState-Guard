@@ -123,11 +123,21 @@ def test_process_restart_gets_new_instance_and_preserves_other_domain(tmp_path):
     assert before["CODEX"] == after["CODEX"]
 
 
-def test_source_control_is_authenticated_revision_checked_and_survives_restart(tmp_path):
+def test_source_control_is_authenticated_revision_checked_and_survives_restart(tmp_path, monkeypatch):
+    from agentguard.recovery.protection_domains import DomainRegistry
+
     settings = SourceSettings(tmp_path / "state.db")
     managed = service(preferences=settings.read)
+    # The observation adapter uses the two fixture containers. Reconcile that same
+    # inventory instead of launching the test host's Docker and WSL executables.
+    domains = DomainRegistry(tmp_path)
+    monkeypatch.setattr(domains, "sources", lambda refresh=True: [
+        {"kind": "CONTAINER", "container_id": target.container_id}
+        for target in managed.docker.targets
+    ])
+    monkeypatch.setattr(domains, "discovery_query", lambda source_id, payload: {"items": []})
     app = create_app(state_db_path=tmp_path / "state.db", config={"base_dir": str(tmp_path)},
-                     discovery_service=managed, product_startup_discovery=True)
+                     discovery_service=managed, protection_domains=domains, product_startup_discovery=True)
     with TestClient(app) as client:
         assert app.state.protection.initial_discovery_complete.wait(5)
         assert client.get("/api/v1/discovery/sources").status_code == 401

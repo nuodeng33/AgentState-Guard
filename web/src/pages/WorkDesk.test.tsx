@@ -12,6 +12,31 @@ const work = { id: 'show', title: 'Podcast opening', owner: 'Production',
 
 afterEach(cleanup);
 
+it('uses team run receipts before the activity list catches up and protects earlier automatic stages',()=>{
+  const onOpenRun=vi.fn();
+  render(<WorkDesk work={{...work,tasks:[
+    {id:'sound',title:'Mix cue',stage:{state:'ACTIVE',team_id:'plan',plan_state:'RUNNING'}},
+    {id:'failed',title:'Old cue',stage:{state:'ACTIVE',team_id:'old',plan_state:'FAILED',
+      plan_run_id:'failed-run',planned_session_id:'old-worker'}},
+    {id:'skipped',title:'Export',stage:{state:'WAITING',team_id:'old',plan_state:'SKIPPED'}},
+  ]}} team={{id:'plan',revision:8,state:'ACTIVE',phase:'WORKING',goal:'Finish',criteria:'Timecode',
+    round:2,max_rounds:3,requirement_version:2,lead_session_id:'lead',session_ids:['lead','a'],
+    members:[{name:'Mix',session_id:'a',read_only:true,provider:'CODEX'}],can_resume:false,
+    sharing_enabled:false,result:null,steps:[{task_id:'sound',session_id:'a',title:'Mix cue',round:2,
+      kind:'EXECUTE',state:'RUNNING',run_id:'mix-run',run_state:'WAITING_APPROVAL',depends_on:[]}]}}
+    activity={[]} canOpen contents={{open:true,allTasks:false,allArtifacts:false}} onContents={vi.fn()}
+    continueButton={createRef()} onContinue={vi.fn()} onOpen={vi.fn()} onOpenRun={onOpenRun}
+    onAssign={vi.fn()} onCompleteStage={vi.fn()} onAddStage={vi.fn()} onCreate={vi.fn()} previewArtifact={()=>null}/>);
+  expect(screen.queryByText('No recorded execution')).toBeNull();
+  expect(screen.queryByRole('button',{name:/Complete stage|Plan next stage|Assign task/})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Review approval · Mix · Mix cue'}));
+  expect(onOpenRun).toHaveBeenCalledWith({sessionId:'a',runId:'mix-run'});
+  expect(screen.getByText('Attempt failed')).toBeTruthy();
+  expect(screen.getByText('Skipped')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/View reason/}));
+  expect(onOpenRun).toHaveBeenCalledWith({sessionId:'old-worker',runId:'failed-run'});
+});
+
 it('shows requests for attention separately without reordering parallel stages and opens exact runs and outputs',()=>{
   const onOpenRun=vi.fn(),onAssign=vi.fn(),onOpen=vi.fn(),onRelations=vi.fn();
   const now='2026-11-29T00:00:00Z';

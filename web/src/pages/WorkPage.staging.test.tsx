@@ -27,6 +27,36 @@ function fixture(view = Promise.resolve({ revision: 8, state: board() })) {
 }
 afterEach(() => { cleanup(); vi.useRealTimers(); history.replaceState(null, '', '/'); });
 
+it('projects new stages from team receipts without flagging automatic activity as a layout edit',async()=>{
+  const f=fixture(Promise.resolve({revision:8,state:{...board(),surface:'space'}}));
+  const original=f.get.getMockImplementation()!;
+  const incoming=deferred<unknown>();
+  let current=work();
+  f.get.mockImplementation(async path=>{
+    if (path==='/api/v1/works/'+id)return current;
+    if (path.endsWith('/team'))return incoming.promise;
+    if (path.endsWith('/stage-plan'))return {plan:null,work_revision:current.revision};
+    if (path.endsWith('/context-sharing'))return {enabled:false};
+    if (path.includes('/sessions?'))return {items:[],has_more:false};
+    return original(path);
+  });
+  render(<WorkPage client={f.client}/>);
+  await screen.findByText('Workspace saved');
+  current={...work(),revision:4,tasks:[...work().tasks,{id:'team-task',title:'Check audio'}]};
+  await act(async()=>incoming.resolve({team:null,work_revision:4}));
+  await screen.findByRole('button',{name:'Check audio'});
+  expect(screen.getByText('Workspace saved')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Save workspace'}));
+  expect(f.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Show relationships'}));
+  fireEvent.click(screen.getByRole('button',{name:'Zoom in'}));
+  fireEvent.click(screen.getByRole('button',{name:'Save workspace'}));
+  await waitFor(()=>expect(f.post).toHaveBeenCalledWith('/api/v1/works/'+id+'/view',
+    expect.objectContaining({expected_revision:8,state:expect.objectContaining({space:expect.objectContaining({
+      nodes:expect.arrayContaining([expect.objectContaining({ref_id:'team-task'})]),
+    })})})));
+});
+
 it('starts the saved layout read alongside details and never writes a fabricated revision before hydration', async () => {
   const layout = deferred<{ revision: number; state: Board }>(); const detail = deferred<unknown>();
   const f = fixture(layout.promise), original = f.get.getMockImplementation()!;
