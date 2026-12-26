@@ -2,6 +2,9 @@
 
 ## 2026-12-27 — Private application sessions and Codex conversations
 
+- [Windows x64 build f3ff8a7](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279/artifacts/17930857780) · [Desktop Windows](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279) · [Core CI](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488035) · [Verification report](verification/WORK_PRIVATE_DESKTOP_20261227.json)
+- The launch check keeps the registered executable as its reference when process inventory has no separate interpreter path. A conflicting executable or a changed file identity still blocks dispatch. Completed cards, team records and private app previews use the same conversation suffix.
+
 - A local Codex member can open a private Windows 10 Notepad or a separate headless Chrome instance on demand. Work cards show the assigned application, current action and a temporary view. Ending the desktop revokes access for that run.
 - The editor reads a captured text file. Core can save one authorized new file, then checks the captured result against the editor readback. The browser can use controls in one authorized offline HTML page.
 - Launch and dispatch now recheck the selected provider, installation, store, workspace and session. Codex continuation checks the last provider turn. The Work view distinguishes members with the same name.

@@ -1,5 +1,9 @@
 # 在工作卡上看成员操作软件
 
+[Windows x64 安装包 f3ff8a7](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279/artifacts/17930857780) · [实机验收记录](verification/WORK_PRIVATE_DESKTOP_20261227.json) · [工作台预览](verification/work-private-view.png)
+
+如果使用早期预览时出现应用清单刷新后无法派工，请先升级。本版会比对登记路径、程序文件身份和实际进程。系统没有单独的脚本入口时仍可正常启动，同名的其他程序不能代替原程序。
+
 ## 试一次双人并行任务
 
 准备两个独立的保护目录。一个放 UTF-8 的 `draft.txt`，另一个放带输入框和核验按钮的单文件 `check.html`。先用不含私人信息的样例。
@@ -40,6 +44,8 @@ ASG 为新建的本机 Codex 对话写入工作名、成员名和原生会话尾
 - 若收不到归档回执，ASG 显示待核对，重启后也不重发。请在 Codex 归档列表按标题和尾号核对。ASG 记录的是最后确认的源端状态，在其他客户端手动改动后可能不同。
 
 ## 实现来源与验证
+
+[查看记事本实验画面](verification/work-private-editor.png) · [查看核票页实验画面](verification/work-private-ticket.png)。这些画面来自独立样例，包含虚构的通知和票号。工作台预览使用受控的 Codex 对端和真实 Chrome。安装版的混合团队另用真实 DSH 与 Codex 验证。
 
 参考 [t3os 日常使用](https://github.com/pingdotgg/t3os/blob/main/docs/daily-use.md) 的按需开屏、旁观和会话结束回收。ASG 沿用现有 Windows Core，在[独立桌面](https://learn.microsoft.com/en-us/windows/win32/winstation/desktops)或无头进程里运行指定软件。通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 接收工具调用、核对会话并管理归档。
 
