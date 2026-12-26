@@ -308,6 +308,61 @@ def test_resolution_must_be_for_an_observed_issue_and_supply_a_successful_rechec
         assert not extract(f"RESOLVED {key}: {text}", assigned={key})["resolutions"]
 
 
+def test_quoting_a_prior_blocker_is_not_a_new_failure_or_a_resolution():
+    prior = (
+        "末尾有独立一行“BLOCKED: 时长仍需复验”，符合要求。\n"
+        "CHECK: 逐项核对信息。独立 BLOCKED 行存在。\n"
+        "初校（BLOCKED）与复验（RESOLVED）分轮记录完整。\n"
+        "初校（独立一行 \x60BLOCKED: 待复验\x60）与复验的记录齐全。\n"
+        'The prior "BLOCKED: recheck duration" line was recorded.\n'
+        "CHECK: The FAILED marker is present in the original report."
+    )
+    note = extract(prior, assigned={"HABCDEF123456-1"})
+    assert note["summary"] == prior
+    assert not note["unresolved"] and not note["resolutions"]
+    for current in (
+        "BLOCKED: 未核对票面时长",
+        "CHECK: FAILED line 7",
+        "The test is BLOCKED.",
+        "原文“BLOCKED: 旧问题”已复核，但构建失败。",
+        "CHECK: The prior 'BLOCKED' line was recorded, 2 tests failed",
+        "检查：初校（BLOCKED）已记录，验证未通过。",
+        "\x60BLOCKED: still open\x60",
+    ):
+        assert extract(current)["unresolved"], current
+
+
+def test_a_history_quote_keeps_the_original_issue_open_until_explicit_recheck(team):
+    lead, writer = new_members(team)
+    authorize(
+        team,
+        [lead, writer],
+        goal="分轮核对班次，第二轮复验时长",
+        max_rounds=2,
+        max_runs=6,
+    )
+    first = step(team, "PLAN")
+    assert "本次只安排第 1 轮" in team.owner["prompts"][-1]
+    respond(team, first, {"assignments": [assignment("A2")]})
+    respond(team, step(team, "EXECUTE"), "BLOCKED: 时长仍需复验")
+    approve(team)
+    second = step(team, "PLAN", 2)
+    assert "本次只安排第 2 轮" in team.owner["prompts"][-1]
+    (issue,) = status(team)["open_issues"]
+    respond(team, second, {"assignments": [assignment("A2", "validate")]})
+    task = step(team, "EXECUTE", 2)
+    respond(
+        team,
+        task,
+        "初校（BLOCKED）与复核记录均已保存。\n"
+        f"RESOLVED {issue['id']}: PASS - 核对跨日时刻，8 + 9 = 17 分钟。",
+    )
+    approve(team, 2)
+    result = team_done(team)
+    assert result["state"] == "COMPLETED" and result["runs_used"] == 6
+    assert result["open_issues"] == [] and result["result"]
+
+
 def test_old_blocker_survives_a_silent_round_until_a_worker_records_a_recheck(team):
     lead, writer = new_members(team)
     authorize(team, [lead, writer], max_rounds=3)

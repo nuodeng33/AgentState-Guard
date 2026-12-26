@@ -215,4 +215,18 @@ def prompt(context, instruction):
             "Omit BLOCKED when there are no outstanding problems. Do not put these labels into the deliverable."
         )
     lines.append("Current assignment:\n" + instruction)
+    if context["kind"] == "PLAN":
+        # Models otherwise sometimes put later rounds and their own final review
+        # into the first batch. The scheduler already owns these transitions.
+        current = str(context["round"])
+        lines.append(
+            f"本次只安排第 {current} 轮的实际执行。每条 assignment 都会在本轮复核前执行。"
+            "若目标分轮，只派当前轮，后续轮次留给下次 PLAN。系统会自动请你在本轮结束时复核和汇总，"
+            "需要返工时由系统另外发起下一轮。请勿把自己的最终复核或后续轮次列为本轮任务。"
+            "一名执行者的一项工作只派一次。"
+            if re.search(r"[\u4e00-\u9fff]", context["goal"])
+            else f"Schedule work for round {current} only. Every assignment runs before this round's review. "
+            "Leave later rounds to the next PLAN. Core automatically calls you to review and summarize "
+            "after the workers finish. Omit that review and any future rounds from this batch."
+        )
     return "\n\n".join(lines)

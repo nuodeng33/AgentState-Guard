@@ -51,6 +51,21 @@ _UNCHECKED = re.compile(
     r"|未(?:测试|执行|检查|验证|核验|复验|复查|通过)|跳过|无法确认|失败",
     re.IGNORECASE,
 )
+# A reviewer may quote a status *label* while describing a prior checkpoint.
+# Keep the receipt intact. Ignore only that reference during status detection,
+# never the rest of the line (it may report a different, current failure).
+_LABEL_REFERENCE = re.compile(
+    r"(?P<prefix>(?:初校|原文|此前|上轮|首轮|前一轮|第一轮|引用|记录|标记|标签|字段|字样|一行"
+    r"|\b(?:earlier|previous|prior|original|quoted?|label|marker|field|line|reported)\b)"
+    r"[\s:：]*[\x60“‘\"'「（(]+)\s*(?:BLOCKED|FAILED)\b"
+    r"|\b(?:BLOCKED|FAILED)\b(?=\s*(?:(?:行|标记|标签|字段|字样)(?:存在|完整|已记录|已保留)"
+    r"|(?:label|marker|field|line)\s+(?:is present|was recorded|is quoted)\b))",
+    re.IGNORECASE,
+)
+
+
+def _status_text(line):
+    return _ZERO.sub("", _LABEL_REFERENCE.sub(r"\g<prefix>", line))
 
 
 def _mark(target, field, value):
@@ -91,7 +106,7 @@ def extract(output, *, assigned=()):
         if resolved:
             key = resolved[1].upper()
             evidence = resolved[2].strip()
-            clean = _ZERO.sub("", evidence)
+            clean = _status_text(evidence)
             if (
                 key in assigned
                 and _CONFIRMED.fullmatch(evidence)
@@ -109,7 +124,7 @@ def extract(output, *, assigned=()):
             _mark(note, field, marked[2])
             if field == "unresolved":
                 continue
-        clean = _ZERO.sub("", line)
+        clean = _status_text(line)
         if _FAILURE.search(clean) or (
             marked and field == "checks" and _UNCHECKED.search(clean)
         ):
