@@ -10,7 +10,7 @@ from agentguard.discovery.application_probe import probe_entry
 from agentguard.discovery.catalog import record_sessions
 from agentguard.execution import dsh
 from agentguard.execution.models import CreateSession, StartRun
-from agentguard.execution.providers import CodexProvider, DshTextProvider
+from agentguard.execution.providers import CodexProvider, DshTextProvider, ProviderError
 from agentguard.execution.scope_readiness import issue_proof
 from agentguard.execution.targets import native_target, verify_client
 from agentguard.work.service import WorkError
@@ -194,6 +194,53 @@ def test_wsl_requires_its_own_scope_receipt_home_and_case_sensitive_cwd():
     }
     with pytest.raises(WorkError, match="EXECUTION_SCOPE_PROOF_INVALID"):
         verify_client(client, altered, "correct")
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [
+        {"turns": [{"id": "old"}]},
+        {"forkedFromId": "old"},
+        {"parentThreadId": "old"},
+        {"attachedToThreadId": "old"},
+    ],
+)
+def test_new_session_cannot_adopt_an_existing_thread(existing):
+    rpc = codex_rpc()
+    start = rpc.results["thread/start"]
+    rpc.results["thread/start"] = lambda args: {
+        **start(args),
+        "thread": {"id": "thread-1", **existing},
+    }
+    provider = CodexProvider(rpc)
+    provider.initialize()
+    with pytest.raises(ProviderError, match="EXECUTION_PROVIDER_SESSION_ID_MISMATCH"):
+        provider.create_session("/repo")
+    assert not provider._sessions
+
+
+def test_new_session_rejects_reused_archived_id_before_setting_a_name(setup):
+    runtime = setup["runtime"]
+    with runtime.service() as svc:
+        first = member(svc, setup)
+        svc.session_ready(first["id"], "thread-1", str(uuid4()), {"send": True})
+        svc.session_state(first["id"], "ARCHIVED", "SESSION_ARCHIVED")
+        other = member(svc, setup)
+        rpc = codex_rpc()
+        rpc.pid = psutil.Process().pid
+        rpc.results["initialize"]["codexHome"] = json.loads(other["identity_json"])[
+            "store_path"
+        ]
+        runtime.provider_factory = lambda session, event: CodexProvider(
+            rpc, on_event=event
+        )
+        runtime._connect(other["id"])
+        row = svc.one("work_sessions", other["id"])
+        assert row["reason_code"] == "EXECUTION_PROVIDER_SESSION_ID_MISMATCH"
+        assert not row["native_session_id"]
+        assert not {"thread/read", "thread/name/set", "turn/start"}.intersection(
+            dict(rpc.calls)
+        )
 
 
 def test_extra_native_turn_blocks_both_resume_and_queued_dispatch_before_send(setup):

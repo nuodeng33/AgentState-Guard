@@ -444,6 +444,11 @@ class CodexProvider(ProviderClient):
         expected = "readOnly" if read_only or self._desktop else "workspaceWrite"
         if not isinstance(session_id, str) or sandbox.get("type") != expected or result.get("approvalPolicy") != "on-request" or result.get("approvalsReviewer") != "user":
             raise ProviderError("EXECUTION_PROVIDER_POLICY_NOT_ACKNOWLEDGED")
+        # A new member must never inherit an existing or forked conversation.
+        thread = _object(result.get("thread"))
+        if mode == "NEW" and any(thread.get(k) for k in (
+                "turns", "forkedFromId", "parentThreadId", "attachedToThreadId", "ephemeral")):
+            raise ProviderError("EXECUTION_PROVIDER_SESSION_ID_MISMATCH")
         if not isinstance(returned_cwd, str) or _path_key(returned_cwd) != _path_key(cwd):
             raise ProviderError("EXECUTION_PROVIDER_CWD_MISMATCH")
         thread_cwd=_object(result.get("thread")).get("cwd")

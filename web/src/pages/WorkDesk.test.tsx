@@ -13,6 +13,23 @@ const work = { id: 'show', title: 'Podcast opening', owner: 'Production',
 
 afterEach(cleanup);
 
+it('keeps same-name contributors distinct after archiving both sessions and opening a later team',()=>{
+  const onOpenRun=vi.fn();
+  const tasks=['red','blue'].map(color=>({id:color,title:color,stage:{
+    state:'COMPLETED' as const, team_id:'previous', run_id:color+'-run', session_id:color+'-session',
+    agent_name:'Reader',native_id_suffix:'id-'+color, provider:'CODEX',completed_at:'2026-12-27',requirement_version:2,
+  }}));
+  render(<WorkDesk work={{...work,tasks}} activity={[]} participants={[]} team={null}
+    canOpen contents={{open:true,allTasks:false,allArtifacts:false}} onContents={vi.fn()}
+    continueButton={createRef()} onContinue={vi.fn()} onOpen={vi.fn()} onOpenRun={onOpenRun}
+    onCreate={vi.fn()} previewArtifact={()=>null}/>);
+  for (const color of ['red','blue']) {
+    expect(screen.getByText('Reader · id-'+color)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'View output · Reader · id-'+color+' · '+color}));
+    expect(onOpenRun).toHaveBeenLastCalledWith({sessionId:color+'-session',runId:color+'-run'});
+  }
+});
+
 it('uses team run receipts before the activity list catches up and protects earlier automatic stages',()=>{
   const onOpenRun=vi.fn();
   render(<WorkDesk work={{...work,tasks:[

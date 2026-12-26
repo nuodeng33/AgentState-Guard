@@ -334,6 +334,12 @@ class ExecutionRuntime:
                 native_id = created.get('native_session_id')
                 if not native_id:
                     raise WorkError('SESSION_NATIVE_ID_MISSING')
+                if session['mode'] == 'NEW' and session['provider'] == 'CODEX' and service.conn.execute(
+                        """SELECT 1 FROM work_sessions WHERE source_id=? AND store_id=?
+                           AND provider='CODEX' AND native_session_id=? LIMIT 1""",
+                        (session['source_id'], session['store_id'], native_id)).fetchone():
+                    # Check even archived sessions before assigning a display title.
+                    raise WorkError('EXECUTION_PROVIDER_SESSION_ID_MISMATCH')
                 channel['native_session_id'] = native_id
                 if session['provider']=='CODEX' and session['source_id']=='local':
                     from .codex_threads import label_thread

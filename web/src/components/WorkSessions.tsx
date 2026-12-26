@@ -724,7 +724,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
               name={session.nickname || session.provider} suffix={(session.native_session_id || session.id).slice(-8)}
               grant={runDesktop} active={runIsActive(run.status)}/>}
           {run.sharedContext && <WorkSharedContext value={run.sharedContext} frozen />}
-          {run.reason_code && <p>{run.reason_code==='RUN_HANDOFF_CONFIRMED'
+          {run.reason_code && !['RUN_COMPLETED','RUN_ACCEPTED','RUN_QUEUED','RUN_DISPATCHING','RUN_FILES_PENDING'].includes(run.reason_code) && <p>{run.reason_code==='RUN_HANDOFF_CONFIRMED'
             ? label('Manually taken over. The original outcome is unknown. Directory version saved.', '已人工接管，原执行结果未知，已保存目录版本。')
             : run.reason_code==='RUN_RECOVERY_DISCONNECT'
               ? label('Disconnect requested. Verify the original run before taking over.', '已请求关闭原执行通道，核实后可接管。')

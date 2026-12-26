@@ -266,6 +266,12 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
     const latestRanks = Array.from(branches.values()).flatMap(branch => branch.run ? [priority(branch.run)] : []);
     return { task, branches, rank: latestRanks.length ? Math.min(...latestRanks) : 3 };
   });
+  // Completed branches remain visible even after their sessions leave the roster.
+  const owners=new Map<string,Set<string>>();
+  for (const {branches} of taskRows) for (const [id,branch] of branches) {
+    if (!owners.has(branch.name)) owners.set(branch.name,new Set());
+    owners.get(branch.name)!.add(id);
+  }
   const tasksById=new Map(taskRows.map(item=>[item.task.id,item]));
   const attention=taskRows.filter(row=>row.task.stage?.state!=='COMPLETED' &&
     !['SKIPPED','FAILED','REVOKED'].includes(teamSteps.get(row.task.id)?.state || row.task.stage?.plan_state || '')).flatMap(row=>
@@ -334,18 +340,21 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
           const member=team?.members?.find(s=>s.session_id===sessionId);
           const grant=stage?.team_id && (step?.run_id!==run?.id || step?.kind!=='EXECUTE') ?
             undefined : member?.desktop || person?.desktop;
-          const suffix=member?.native_id_suffix || person?.suffix || sessionId.slice(-8);
+          const recorded=stage?.session_id===sessionId && stage?.run_id===run?.id ? stage.native_id_suffix : null;
+          const suffix=recorded || member?.native_id_suffix || person?.suffix || sessionId.slice(-8);
+          const identify=grant || (owners.get(name)?.size || 0)>1;
+          const actor=identify && !name.endsWith(' · '+suffix) ? name+' · '+suffix : name;
           const steps = run && runSteps[run.state];
           const produced=linkedOutputs.filter(output=>output.run_id===run?.id);
           produced.forEach(output=>attached.add(output.run_id));
           return <div className="desk-flow-branch" key={sessionId}>
             <div className="desk-flow-agent"><span className="desk-actor-mark" aria-hidden="true">{(name||'A').slice(0,1).toUpperCase()}</span>
-              <span>{name || (zh?'执行会话':'Execution session')}</span></div>
+              <span>{actor || (zh?'执行会话':'Execution session')}</span></div>
             {run && steps && <div className="desk-flow-end" data-tone={priority(run)===0?'attention':priority(run)===1?'issue':runIsActive(run.state)?'active':'ended'}>
               <span className="desk-flow-state">{steps[zh ? 0 : 1]}</span>
               {desktopClient && grant && <AgentDesktopView client={desktopClient} workId={work.id} runId={run.id}
                 sessionId={sessionId} name={member?.name || name} suffix={suffix} grant={grant} active={runIsActive(run.state)}/>}
-              {onOpenRun && <button type="button" className="desk-flow-action" aria-label={(steps[zh?2:3])+' · '+name+' · '+task.title}
+              {onOpenRun && <button type="button" className="desk-flow-action" aria-label={(steps[zh?2:3])+' · '+actor+' · '+task.title}
                 onClick={()=>onOpenRun({sessionId,runId:run.id})}>{steps[zh?2:3]}<span aria-hidden="true"> ↗</span></button>}
               {produced.map(outputLink)}
             </div>}

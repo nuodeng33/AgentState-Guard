@@ -165,6 +165,8 @@ def test_authorized_stage_requires_exact_success_files_and_current_task(setup):
             and receipt["stage"]["run_id"] == run_id
         )
         detail = svc.work.task(work_id, task_id)["stage"]["snapshot"]
+        suffix = session["native_session_id"][-8:]
+        assert receipt["stage"]["native_id_suffix"] == detail["execution"]["native_id_suffix"] == suffix
         assert (
             detail["execution"]["version_id"]
             == json.loads(original_files)["version_id"]

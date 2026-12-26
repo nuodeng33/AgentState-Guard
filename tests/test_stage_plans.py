@@ -265,7 +265,9 @@ def test_sequential_plan_waits_for_answer_and_seals_the_exact_file_version(
     assert len(provider.answers) == 1
     with case.runtime.service() as svc:
         for task, rid in ((a, before["id"]), (b, second["id"])):
-            snapshot = svc.work.task(case.work, task)["stage"]["snapshot"]
+            stage = svc.work.task(case.work, task)["stage"]
+            assert stage["native_id_suffix"] == case.providers[stage["session_id"]].native_id[-8:]
+            snapshot = stage["snapshot"]
             assert (
                 snapshot["execution"]["run_id"] == rid
                 and snapshot["execution"]["version_digest"]

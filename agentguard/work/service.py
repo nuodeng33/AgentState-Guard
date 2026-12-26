@@ -401,11 +401,18 @@ class WorkService:
     @staticmethod
     def _completions(conn, work_id):
         rows = conn.execute("""SELECT c.task_id,c.completed_at,c.requirement_version,c.assignee,c.source,c.run_id,
-            r.session_id,s.provider,COALESCE(json_extract(c.snapshot_json,'$.execution.agent_name'),NULLIF(s.nickname,''),s.provider)
+            r.session_id,s.provider,COALESCE(json_extract(c.snapshot_json,'$.execution.agent_name'),NULLIF(s.nickname,''),s.provider),
+            COALESCE(json_extract(c.snapshot_json,'$.execution.native_id_suffix'),substr(s.native_session_id,-8))
             FROM work_stage_completions c LEFT JOIN work_runs r ON r.id=c.run_id AND r.work_id=c.work_id
             LEFT JOIN work_sessions s ON s.id=r.session_id AND s.work_id=c.work_id WHERE c.work_id=?""", (work_id,))
         fields = ('completed_at','requirement_version','assignee','source','run_id','session_id','provider','agent_name')
-        return {row[0]: dict(zip(fields,row[1:])) for row in rows}
+        completed = {}
+        for row in rows:
+            stage = dict(zip(fields, row[1:-1]))
+            if row[-1]:
+                stage['native_id_suffix'] = row[-1]
+            completed[row[0]] = stage
+        return completed
 
     @staticmethod
     def _stage(task_id, depends_on, completions):
@@ -432,7 +439,7 @@ class WorkService:
     def _stage_run_evidence(conn, work_id, task, requirement_version, run_id):
         row = conn.execute("""SELECT r.state,r.result_json,r.file_result_json,r.session_id,r.scope_id,
             r.requirement_version,r.input_json,r.input_digest,r.completed_at,s.task_id,r.baseline_id,
-            COALESCE(NULLIF(s.nickname,''),s.provider),s.provider
+            COALESCE(NULLIF(s.nickname,''),s.provider),s.provider,substr(s.native_session_id,-8)
             FROM work_runs r JOIN work_sessions s ON s.id=r.session_id AND s.work_id=r.work_id
             WHERE r.work_id=? AND r.id=?""", (work_id, run_id)).fetchone()
         if not row:
@@ -454,7 +461,7 @@ class WorkService:
         if not version:
             raise WorkError('WORK_STAGE_FILE_RESULT_UNAVAILABLE')
         return {'run_id': run_id, 'session_id': row[3], 'scope_id': row[4], 'input_digest': row[7],
-                'agent_name': row[11], 'provider': row[12],
+                'agent_name': row[11], 'provider': row[12], 'native_id_suffix': row[13],
                 'completed_at': row[8], 'baseline_id': row[10], 'version_id': files['version_id'], 'version_digest': version[0]}
 
     @classmethod
@@ -481,6 +488,8 @@ class WorkService:
                  'requirement_version': version, 'assignee': task['assignee'], 'source': source, 'run_id': run_id,
                  'session_id': (evidence or {}).get('session_id'), 'agent_name': (evidence or {}).get('agent_name'),
                  'provider': (evidence or {}).get('provider')}
+        if evidence and evidence['native_id_suffix']:
+            stage['native_id_suffix'] = evidence['native_id_suffix']
         return {**cls._bump(conn, work_id, timestamp), 'task_id': task_id, 'stage': stage}
 
     @staticmethod

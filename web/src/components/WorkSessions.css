@@ -22,8 +22,9 @@
 .work-session-modes legend { font-size: 13px; margin-bottom: 4px; }
 .work-session-modes label, .work-sessions .work-session-check { display: flex; align-items: center; gap: 7px; margin: 5px 0; }
 .work-session-modes input, .work-session-check input { width: 16px; height: 16px; margin: 0; flex-shrink: 0; }
-.work-session-list, .work-run-list { display: grid; gap: 0; margin-top: 10px; }
-.work-sessions .work-session-list button, .work-sessions .work-run-list button { text-align: left; display: grid; gap: 4px; padding: 10px 8px; background: transparent; border: 0; border-bottom: 1px solid var(--border-2); border-radius: 0; min-width: 0; }
+.work-session-list, .work-run-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 10px; }
+.work-sessions .work-session-list button, .work-sessions .work-run-list button { text-align: left; display: grid; grid-template-columns: minmax(0, 1fr); justify-content: start; gap: 4px; padding: 10px 8px; background: transparent; border: 0; border-bottom: 1px solid var(--border-2); border-radius: 0; min-width: 0; }
+.work-sessions :is(.work-session-list,.work-run-list) button > * { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .work-session-list strong { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .work-session-list span, .work-run-list span { font-size: 12px; }
 .work-sessions .work-run-list button[aria-pressed="true"] { background: rgba(124, 198, 188, 0.1); border-left: 3px solid var(--agent); padding-left: 5px; }
