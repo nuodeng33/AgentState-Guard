@@ -65,6 +65,18 @@ async function fill() {
 afterEach(cleanup);
 
 describe('Work team authorization',()=>{
+  it('uses one display identifier for duplicate frozen planner names before and after wake',()=>{
+    const ids=['11111111-aaa-12345678','22222222-bbb-98765432','33333333-ccc-77777777'];
+    const members=ids.map((id,i)=>({session_id:id,provider:'CODEX',read_only:true,
+      name:(i===2?'My own label':'Reader')+' · '+id.slice(0,8)}));
+    const snapshot={work_revision:2,team:{...team,session_ids:ids,lead_session_id:ids[2],members}};
+    const names=(value:ReturnType<typeof readTeamSnapshot>)=>value.team?.members?.map(item=>item.name);
+    expect(names(readTeamSnapshot(snapshot,'work'))).toEqual(['Reader · 12345678','Reader · 98765432','My own label · 33333333']);
+    const active={...snapshot.team,members:members.map((m,i)=>({...m,native_id_suffix:'abcdef0'+i}))};
+    expect(names(readTeamSnapshot({...snapshot,team:active},'work'))).toEqual(['Reader · abcdef00','Reader · abcdef01','My own label · 33333333']);
+    expect(members[0].name).toBe('Reader · 11111111');
+  });
+
   it('waits for the first inventory without requesting another dispatch',async()=>{
     const {props,post}=fixture({...team,reason_code:'TEAM_WAITING_DISCOVERY'});
     render(<WorkDispatch {...props}/>);

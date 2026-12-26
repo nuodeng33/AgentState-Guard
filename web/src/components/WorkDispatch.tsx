@@ -41,7 +41,7 @@ export class DispatchDrafts {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
 }
 const protectedRow = (row: Assignment) => Boolean(row.command || row.run || row.pending);
-const sessionName = (item: WorkSession, source?: string) => (item.nickname || item.provider) + ' · ' + (source || item.source_id) + ' · ' + item.id.slice(0, 8);
+const sessionName = (item: WorkSession, source?: string) => (item.nickname || item.provider) + ' · ' + (source || item.source_id) + ' · ' + (item.native_session_id || item.id).slice(-8);
 export type Participant = { id:string; task_id:string|null; name:string; desktop?:AgentDesktop; suffix?:string };
 function memberLabel(item:WorkSession, names:Record<string,string>) {
   const provider = item.provider === 'CODEX' ? 'Codex' : item.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : item.provider;
@@ -357,6 +357,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
         const executing = activity.find(row=>row.session_id===item.id && runIsActive(row.state));
         const task = tasks.find(task=>task.id===item.task_id);
         const name = participantName(item);
+        const suffix = ' · '+(item.native_session_id || item.id).slice(-8);
         const needsTaskSession = draft.object?.kind === 'task' && draft.object.id !== item.task_id;
         const inTeam = reserved.includes(item.id);
         const readyHere = !inTeam && canDispatch(item) && (!executing || needsTaskSession);
@@ -367,7 +368,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
           ? l('Create task session with ', '为此任务接入 ')
           : l('Assign to ', '指派给 ');
         return <button type="button" key={item.id} className="dispatch-person"
-          aria-label={actionName+name+' · '+(task?.title || l('Entire work','整个工作'))+' · '+item.id.slice(0,8)}
+          aria-label={actionName+name+' · '+(task?.title || l('Entire work','整个工作'))+(name.endsWith(suffix)?'':suffix)}
           title={[displayRecipient(item), dispatchFailure(readiness?.reason_code, zh)].filter(Boolean).join(' · ')} aria-pressed={selected}
           disabled={busy || fixed || (!readyHere && !selected) || (!needsTaskSession && !selected && draft.rows.filter(row=>row.session).length>=8)}
           onClick={()=>{ if (needsTaskSession) onCreate(draft.object!.id,item); else toggleRecipient(item.id); }}>

@@ -343,7 +343,8 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
           const recorded=stage?.session_id===sessionId && stage?.run_id===run?.id ? stage.native_id_suffix : null;
           const suffix=recorded || member?.native_id_suffix || person?.suffix || sessionId.slice(-8);
           const identify=grant || (owners.get(name)?.size || 0)>1;
-          const actor=identify && !name.endsWith(' · '+suffix) ? name+' · '+suffix : name;
+          const display=grant && member ? member.name : name;
+          const actor=identify && !display.endsWith(' · '+suffix) ? display+' · '+suffix : display;
           const steps = run && runSteps[run.state];
           const produced=linkedOutputs.filter(output=>output.run_id===run?.id);
           produced.forEach(output=>attached.add(output.run_id));

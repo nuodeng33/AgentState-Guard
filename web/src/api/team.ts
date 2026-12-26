@@ -119,5 +119,17 @@ export function readTeamSnapshot(value: TeamSnapshot, workId: string): TeamSnaps
     (team.result && (!team.result.artifact_id || !Number.isSafeInteger(team.result.version) || typeof team.result.body !== 'string'))) {
     throw invalid();
   }
-  return value;
+  // The planner freezes duplicate names with an internal ID prefix before
+  // waking deferred members. Display the same suffix as the session list and
+  // the private application once a real conversation has been assigned.
+  const members=team.members;
+  if(!members)return value;
+  return {...value,team:{...team,members:members.map(member=>{
+    const tag=' · '+member.session_id.slice(0,8);
+    if(!member.name.endsWith(tag))return member;
+    const base=member.name.slice(0,-tag.length);
+    if(!members.some(other=>other.session_id!==member.session_id &&
+      other.name===base+' · '+other.session_id.slice(0,8)))return member;
+    return {...member,name:base+' · '+(member.native_id_suffix || member.session_id.slice(-8))};
+  })}};
 }
