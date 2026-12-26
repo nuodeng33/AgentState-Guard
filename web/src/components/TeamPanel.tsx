@@ -137,12 +137,12 @@ export default function TeamPanel({client,workId,version,revision,requirement,se
     const recorded = team?.members?.find(member=>member.session_id===id);
     if (recorded?.name) {
       const repeated = team?.members?.some(member=>member.session_id!==id && member.name===recorded.name);
-      return repeated ? recorded.name+' · '+id.slice(0,8) : recorded.name;
+      return repeated ? recorded.name+' · '+(recorded.native_id_suffix || id.slice(-8)) : recorded.name;
     }
     const session=sessions.find(s=>s.id===id);
     if(!session)return id.slice(0,8);
     const label=sessionName(session);
-    return sessions.some(s=>s.id!==id && sessionName(s)===label) ? label+' · '+id.slice(0,8) : label;
+    return sessions.some(s=>s.id!==id && sessionName(s)===label) ? label+' · '+(session.native_session_id || id).slice(-8) : label;
   }
 
   const showProgress=team && (ongoing || !draft.editing);
@@ -169,6 +169,7 @@ export default function TeamPanel({client,workId,version,revision,requirement,se
       {!snapshot && !failed && <p role="status">{zh?'正在读取团队…':'Loading team…'}</p>}
       {snapshot && (showProgress ?
         <TeamProgress client={client} workId={workId} team={team} activity={activity} name={name} disabled={recording || failed}
+          visible={visible && expanded}
           onControl={control} onOpenRun={onOpenRun} onOpenArtifact={onOpenArtifact}
           onNew={()=>keep({...freshDraft(requirement,version),editing:true})}/> :
         <TeamBrief client={client} workId={workId} revision={revision} version={version} sharing={sharing} sessions={sessions} expanded={expanded}

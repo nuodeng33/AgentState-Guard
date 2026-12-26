@@ -3,7 +3,8 @@ import type { WorkSession } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
 import './TeamRequirements.css';
 
-type Writer = Pick<WorkSession,'id'> & { name:string };
+type Writer = Pick<WorkSession,'id'> & {name:string; output?:string|null};
+const matches=(writer:Writer, path:string)=>!writer.output || writer.output===path;
 type Props = {
   draft: TeamInstruction;
   writers: Writer[];
@@ -30,6 +31,9 @@ export function fileIssue(files: TeamFileRule[], writers: Writer[], zh: boolean)
       'Use a relative file path such as report/index.html. Do not use absolute paths or .. segments.';
   if (new Set(files.map(f=>f.path.toLowerCase())).size !== files.length)
     return zh ? '检查项里有重名文件。' : 'Remove duplicate file names.';
+  if (files.some(f=>!writers.some(w=>(!f.session_id || f.session_id===w.id) && matches(w,f.path))))
+    return zh ? '记事本只能交付已授权的文件名。请核对路径或另选执行者。' :
+      'Notepad can export only its authorized filename. Check the path or choose another writer.';
   if (files.some(f=>f.contains && !f.contains.trim()))
     return zh ? '请填入要检查的正文片段，或将其留空。' : 'Enter the required text or leave it blank.';
   return '';
@@ -51,6 +55,7 @@ export default function TeamRequirements({draft, writers, disabled, change}: Pro
         (zh ? '仅复核文字' : 'Text review only')}</small></summary>
       <p>{zh ? '在选定成员的目录版本中检查新建或修改的非空文件。核对授权前会显示识别到的文件名。' :
         'Check selected folders for new or updated non-empty files. Detected names are shown before authorization.'}</p>
+      {writers.filter(w=>w.output).map(w=><small key={w.id}>{w.name} · {zh?'只可另存为 ':'Can export only '}<bdi>{w.output}</bdi></small>)}
       {files.map((f,i)=><fieldset key={i} disabled={disabled} className="team-expected">
         <legend>{zh ? '文件 '+(i+1) : 'File '+(i+1)}</legend>
         <label>{zh ? '文件路径' : 'Relative path'}
@@ -59,9 +64,9 @@ export default function TeamRequirements({draft, writers, disabled, change}: Pro
         <label>{zh ? '在哪个成员的目录检查' : 'Check in'}
           <select value={f.session_id ?? ''} onChange={e=>update(i,{session_id:e.target.value||undefined})}>
             <option value="">{zh ? '任意已选的可写目录' : 'Any selected writable folder'}</option>
-            {f.session_id && !writers.some(w=>w.id===f.session_id) &&
+            {f.session_id && !writers.some(w=>w.id===f.session_id && matches(w,f.path)) &&
               <option disabled value={f.session_id}>{zh?'请重新指定':'Choose again'}</option>}
-            {writers.map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
+            {writers.filter(w=>matches(w,f.path)).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
           </select>
         </label>
         <label>{zh ? '正文必须包含（可选）' : 'Required text (optional)'}

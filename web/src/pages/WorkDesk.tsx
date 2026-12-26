@@ -3,6 +3,9 @@ import { useI18n } from '../i18n/I18nProvider';
 import { runIsActive, type RunStatus } from '../api/execution';
 import type { WorkTeam } from '../api/team';
 import { TeamPreviewSlot } from '../components/TeamPreview';
+import type { Participant } from '../components/WorkDispatch';
+import type { ApiClient } from '../api/client';
+import AgentDesktopView from '../components/AgentDesktopView';
 import type { ExecutionTarget, WorkRunActivity } from '../components/WorkExecutionStatus';
 import type { WorkArtifactEntry, WorkContentEntry } from './workContentTypes';
 import { Icon } from './WorkVisuals';
@@ -28,7 +31,6 @@ function stageLevels(tasks: DeskTask[]) {
   }
   return levels;
 }
-type Participant = { id: string; task_id: string | null; name: string };
 type Output = { task_id: string; artifact_id: string; version: number; title: string; run_id: string };
 
 const runSteps: Record<RunStatus, [string, string, string, string]> = {
@@ -61,6 +63,7 @@ type Props = {
   collaboration?: ReactNode;
   activity?: WorkRunActivity[];
   participants?: Participant[];
+  desktopClient?: ApiClient;
   outputs?: Output[];
   onOpenRun?: (target: ExecutionTarget) => void;
   onRelations?: () => void;
@@ -80,7 +83,7 @@ type Props = {
 };
 
 export default function WorkDesk({ work, canOpen, contents, onContents, continueButton, onContinue, onOpen, onCreate,
-  previewArtifact, collaboration, onAssign, activity, participants = [], outputs = [], onOpenRun, onRelations, onTeam, team, onCompleteStage, onAddStage }: Props) {
+  previewArtifact, collaboration, onAssign, activity, participants = [], outputs = [], onOpenRun, onRelations, onTeam, team, onCompleteStage, onAddStage, desktopClient }: Props) {
   const { locale } = useI18n();
   const t = workspaceCopy[locale];
   const zh = locale === 'zh-CN';
@@ -327,6 +330,11 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
         {planState && (!autonomous || !branches.size) && <small className="desk-stage-plan">{plannedState}{!autonomous && stage?.planned_agent && ' · '+(zh?'计划执行者 ':'Planned agent ')+stage.planned_agent}</small>}
       <div className="desk-flow-branches">
         {Array.from(branches).sort(([,a],[,b])=>(a.run?priority(a.run):3)-(b.run?priority(b.run):3)).map(([sessionId,{name,run}]) => {
+          const person=participants.find(s=>s.id===sessionId);
+          const member=team?.members?.find(s=>s.session_id===sessionId);
+          const grant=stage?.team_id && (step?.run_id!==run?.id || step?.kind!=='EXECUTE') ?
+            undefined : member?.desktop || person?.desktop;
+          const suffix=member?.native_id_suffix || person?.suffix || sessionId.slice(-8);
           const steps = run && runSteps[run.state];
           const produced=linkedOutputs.filter(output=>output.run_id===run?.id);
           produced.forEach(output=>attached.add(output.run_id));
@@ -335,6 +343,8 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
               <span>{name || (zh?'执行会话':'Execution session')}</span></div>
             {run && steps && <div className="desk-flow-end" data-tone={priority(run)===0?'attention':priority(run)===1?'issue':runIsActive(run.state)?'active':'ended'}>
               <span className="desk-flow-state">{steps[zh ? 0 : 1]}</span>
+              {desktopClient && grant && <AgentDesktopView client={desktopClient} workId={work.id} runId={run.id}
+                sessionId={sessionId} name={member?.name || name} suffix={suffix} grant={grant} active={runIsActive(run.state)}/>}
               {onOpenRun && <button type="button" className="desk-flow-action" aria-label={(steps[zh?2:3])+' · '+name+' · '+task.title}
                 onClick={()=>onOpenRun({sessionId,runId:run.id})}>{steps[zh?2:3]}<span aria-hidden="true"> ↗</span></button>}
               {produced.map(outputLink)}

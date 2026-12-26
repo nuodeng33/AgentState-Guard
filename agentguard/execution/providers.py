@@ -274,11 +274,52 @@ class CodexProvider(ProviderClient):
         self._scope_proof = (scope_proof if isinstance(scope_proof, UnixScopeProof)
                              and scope_proof.authentic() else None)
         self._scope_channel = object()
+        self._desktop = None
+        self._desktop_callback = None
+
+    def enable_desktop(self, grant, callback):
+        if self._scoped or self._sessions or self.capabilities or not callable(callback):
+            raise ProviderError("DESKTOP_PERMISSION_INVALID")
+        self._desktop = dict(grant)
+        self._desktop_callback = callback
+
+    def _message(self, raw):
+        if (self._desktop is not None and raw.get("id") is not None and
+                raw.get("method") in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}):
+            # A named export grants the broker exclusive creation rights. It
+            # never grants the model a shell or native file-write capability.
+            self.rpc.respond(raw["id"], result={"decision": "decline"})
+            return
+        if raw.get("method") != "item/tool/call" or self._desktop_callback is None:
+            return super()._message(raw)
+        request_id = _id(raw.get("id"))
+        if request_id is None:
+            return
+        params = _object(raw.get("params"))
+        # A server request is accepted only once and only on this provider.
+        with self._lock:
+            allowed = (isinstance(params.get("threadId"), str) and params.get("threadId") in self._sessions
+                       and request_id not in self._pending and request_id not in self._consumed_requests
+                       and len(self._consumed_requests)<4096)
+            if allowed:
+                self._consumed_requests.add(request_id)
+        try:
+            if not allowed:
+                raise ProviderError("DESKTOP_TARGET_MISMATCH")
+            value = self._desktop_callback(params)
+            success = True
+        except Exception as exc:
+            code = getattr(exc,"code",getattr(exc,"reason_code","DESKTOP_ACTION_FAILED"))
+            value = {"error":code if isinstance(code,str) and re.fullmatch("[A-Z0-9_]{1,88}",code) else "DESKTOP_ACTION_FAILED"}
+            success = False
+        self.rpc.respond(request_id,result={"success":success,"contentItems":[
+            {"type":"inputText","text":json.dumps(value,ensure_ascii=False)}]})
 
     def initialize(self, timeout=30) -> dict:
         result = self.rpc.request("initialize", {"clientInfo": {"name": "agentstate_guard", "version": "0.9.0.dev0"},
-                                                 "capabilities": {"experimentalApi": self._scope_proof is not None}}, timeout=timeout)
+                                                 "capabilities": {"experimentalApi": self._scope_proof is not None or self._desktop is not None}}, timeout=timeout)
         self.rpc.notify("initialized")
+        self.reported_home = result.get("codexHome")
         platform = result.get("platformFamily", result.get("platformOs"))
         user_agent = result.get("userAgent", "")
         version = re.search(r"/(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)", user_agent) if isinstance(user_agent, str) else None
@@ -376,6 +417,18 @@ class CodexProvider(ProviderClient):
         else:
             params = {"cwd": cwd, "sandbox": "read-only" if read_only else "workspace-write",
                       "approvalPolicy": "on-request", "approvalsReviewer": "user", 'config': overrides}
+        if self._desktop:
+            from .desktop_policy import tool_spec
+            # The broker is the only writer. Native tools cannot access the
+            # user's desktop or launch another app on behalf of this session.
+            if mode not in ("NEW","RESUME") or self._scoped:
+                raise ProviderError("DESKTOP_PERMISSION_INVALID")
+            params["sandbox"]="read-only"
+            overrides["features"].update(shell_tool=False,unified_exec=False,plugins=False,
+                browser_use=False,computer_use=False,in_app_browser=False,code_mode=False,
+                remote_control=False,remote_plugin=False,default_mode_request_user_input=False)
+            if mode=="NEW":
+                params["dynamicTools"]=[tool_spec(self._desktop)]
         if mode == "NEW":
             params["ephemeral"] = False
         else:
@@ -388,10 +441,13 @@ class CodexProvider(ProviderClient):
         session_id = _id(_object(result.get("thread")).get("id"))
         returned_cwd = result.get("cwd")
         sandbox = _object(result.get("sandbox"))
-        expected = "readOnly" if read_only else "workspaceWrite"
+        expected = "readOnly" if read_only or self._desktop else "workspaceWrite"
         if not isinstance(session_id, str) or sandbox.get("type") != expected or result.get("approvalPolicy") != "on-request" or result.get("approvalsReviewer") != "user":
             raise ProviderError("EXECUTION_PROVIDER_POLICY_NOT_ACKNOWLEDGED")
         if not isinstance(returned_cwd, str) or _path_key(returned_cwd) != _path_key(cwd):
+            raise ProviderError("EXECUTION_PROVIDER_CWD_MISMATCH")
+        thread_cwd=_object(result.get("thread")).get("cwd")
+        if thread_cwd is not None and _path_key(_path(thread_cwd))!=_path_key(cwd):
             raise ProviderError("EXECUTION_PROVIDER_CWD_MISMATCH")
         if mode == "RESUME" and session_id != native_id or mode == "FORK" and session_id == native_id:
             raise ProviderError("EXECUTION_PROVIDER_SESSION_ID_MISMATCH")
@@ -400,7 +456,7 @@ class CodexProvider(ProviderClient):
         if self._scoped:
             self._scoped_ack(result, cwd, read_only)
         policy = {"type": expected, "networkAccess": False}
-        if not read_only:
+        if not read_only and not self._desktop:
             policy.update(writableRoots=[cwd], excludeSlashTmp=True, excludeTmpdirEnvVar=True)
         with self._lock:
             self._sessions[session_id] = {"cwd": cwd, "read_only": read_only, "sandbox_policy": policy}

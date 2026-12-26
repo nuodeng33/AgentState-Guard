@@ -6,6 +6,8 @@ import { dispatchFailure } from './DispatchWakeStatus';
 import type { WorkRunActivity, ExecutionTarget } from './WorkExecutionStatus';
 import type { ApiClient } from '../api/client';
 import TeamVerification, { reviewFeedback, TeamHandoffDetails, TeamOpenIssues } from './TeamVerification';
+import AgentDesktopView from './AgentDesktopView';
+import {desktopLabel} from '../api/agentDesktop';
 
 export function teamStatus(team:WorkTeam, zh:boolean) {
   if (team.state === 'COMPLETED') return zh ? '成果已保存' : 'Result saved';
@@ -68,13 +70,14 @@ type Props = {
   activity: WorkRunActivity[];
   name: (id:string) => string;
   disabled: boolean;
+  visible: boolean;
   onControl: (action:'pause'|'resume'|'stop') => void;
   onNew: () => void;
   onOpenRun: (target:ExecutionTarget) => void;
   onOpenArtifact?: (id:string,version:number) => void;
 };
 
-export default function TeamProgress({client,workId,team,activity,name,disabled,onControl,onNew,onOpenRun,onOpenArtifact}:Props) {
+export default function TeamProgress({client,workId,team,activity,name,disabled,visible,onControl,onNew,onOpenRun,onOpenArtifact}:Props) {
   const { locale } = useI18n();
   const zh = locale === 'zh-CN';
   const [confirmStop,setConfirmStop] = useState(false);
@@ -88,6 +91,7 @@ export default function TeamProgress({client,workId,team,activity,name,disabled,
   ];
 
   function record(step:TeamStep) {
+    const member=step.kind==='EXECUTE' && team.members ? team.members.find(item=>item.session_id===step.session_id) : undefined;
     const run = activity.find(row => row.id === step.run_id && row.session_id === step.session_id);
     const runState = step.run_state || run?.state;
     const pending = runState === 'WAITING_APPROVAL' ? (zh ? '处理审批' : 'Review request') :
@@ -105,7 +109,11 @@ export default function TeamProgress({client,workId,team,activity,name,disabled,
       <span><strong>{step.title}</strong>
         <small>{name(step.session_id)} · {pending || state}
           {team.round>1 && <> · {zh?'第 '+step.round+' 轮':'Round '+step.round}</>}
-          {step.completed_at && <> · {formatDateTime(step.completed_at,locale)}</>}</small></span>
+          {step.completed_at && <> · {formatDateTime(step.completed_at,locale)}</>}</small>
+        {member?.desktop && <small>{desktopLabel(member.desktop,zh)}</small>}</span>
+      {member?.desktop && step.run_id && <AgentDesktopView client={client} workId={workId} runId={step.run_id}
+        sessionId={step.session_id} name={member.name} suffix={member.native_id_suffix || step.session_id.slice(-8)}
+        grant={member.desktop} visible={visible} active={step.state==='RUNNING' || step.state==='STARTING'}/>}
       {step.run_id && <button type="button" aria-label={action+' · '+step.title}
         onClick={() => onOpenRun({sessionId:step.session_id,runId:step.run_id!})}>{action} ↗</button>}
       {step.handoff ? <TeamHandoffDetails value={step.handoff}/> : step.summary &&

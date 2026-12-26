@@ -13,6 +13,8 @@ import DispatchWakeStatus, { dispatchFailure, wakeLabel, type WakeKind } from '.
 import { formatDateTime } from '../i18n/format';
 import type { ExecutionTarget, WorkRunActivity } from './WorkExecutionStatus';
 import './WorkDispatch.css';
+import AgentDesktopView from './AgentDesktopView';
+import {desktopAccess, desktopLabel, type AgentDesktop} from '../api/agentDesktop';
 
 export type DispatchObject = { kind: 'task' | 'artifact' | 'review'; id: string; version?: number; label: string };
 type Assignment = {
@@ -40,7 +42,7 @@ export class DispatchDrafts {
 }
 const protectedRow = (row: Assignment) => Boolean(row.command || row.run || row.pending);
 const sessionName = (item: WorkSession, source?: string) => (item.nickname || item.provider) + ' · ' + (source || item.source_id) + ' · ' + item.id.slice(0, 8);
-type Participant = { id:string; task_id:string|null; name:string };
+export type Participant = { id:string; task_id:string|null; name:string; desktop?:AgentDesktop; suffix?:string };
 function memberLabel(item:WorkSession, names:Record<string,string>) {
   const provider = item.provider === 'CODEX' ? 'Codex' : item.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : item.provider;
   const environment = item.source_id === 'local' && /^[a-z]:/i.test(item.scope_root || '')
@@ -79,7 +81,15 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   const [catalog, setCatalog] = useState<{work:string; items:WorkSession[]; names:Record<string,string>} | null>(null);
   const sessions = catalog?.work === workId ? catalog.items : [];
   const sourceNames = catalog?.work === workId ? catalog.names : {};
+  const participantName = (item:WorkSession) => {
+    const name=memberLabel(item,sourceNames);
+    const duplicate=sessions.some(s=>s.id!==item.id && s.status!=='ARCHIVED' && memberLabel(s,sourceNames)===name);
+    return duplicate ? name+' · '+(item.native_session_id || item.id).slice(-8) : name;
+  };
   const published = useRef('');
+  const memberAccess = (item:WorkSession) => item.desktop ? desktopAccess(item.desktop,zh)
+    : item.provider==='DEEPSEEK_HARNESS' ? l('Text review only','仅文本复核')
+    : item.read_only ? l('Read only','只读') : l('Scoped write','范围内写入');
   const displayRecipient = (item:WorkSession) => sessionName(item, sourceNames[item.source_id]);
   const [more, setMore] = useState(false); const [page, setPage] = useState(0);
   const [sharing, setSharing] = useState<boolean | null>(null);
@@ -182,7 +192,8 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   }, [client, base, workId, page, refresh, visible]);
   useEffect(() => {
     if (!onParticipants || !visible || catalog?.work !== workId) return;
-    const members = catalog.items.filter(s=>s.status!=='ARCHIVED').map(s=>({id:s.id,task_id:s.task_id,name:memberLabel(s,catalog.names)}));
+    const members = catalog.items.filter(s=>s.status!=='ARCHIVED').map(s=>({id:s.id,task_id:s.task_id,name:participantName(s),
+      ...(s.desktop ? {desktop:s.desktop,suffix:(s.native_session_id || s.id).slice(-8)} : {})}));
     const identity = JSON.stringify([workId,members]);
     if (identity !== published.current) { published.current = identity; onParticipants(workId,members); }
   }, [catalog, onParticipants, visible, workId]);
@@ -284,7 +295,8 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   }
   const relevantActivity=activity.filter(item => draft.object?.kind!=='task' || item.task_id===draft.object.id);
   const outstanding=relevantActivity.filter(item=>(runIsActive(item.state) || ['FAILED','INTERRUPTED','UNCERTAIN'].includes(item.state)) &&
-    (draft.object?.kind==='task' || draft.rows.some(row=>row.session===item.session_id)));
+    (draft.object?.kind==='task' || draft.rows.some(row=>row.session===item.session_id) ||
+      (runIsActive(item.state) && sessions.some(s=>s.id===item.session_id && s.desktop))));
   const finished=relevantActivity.filter(item=>['COMPLETED','CANCELLED'].includes(item.state));
   const stateName = (state:string) => ({
     COMPLETED:l('Execution ended','执行已结束'), CANCELLED:l('Stopped','已停止'),
@@ -295,7 +307,6 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
     READY:l('Ready for work','可派工'), CONNECTING:l('Connecting','正在连接'),
     DISCONNECTED:l('Disconnected','已断开'), UNAVAILABLE:l('Unavailable','不可用'),
   } as Record<string,string>)[state] || state;
-  const participantName = (item:WorkSession) => memberLabel(item, sourceNames);
   const selectedNames = nextRows.map(row=>sessions.find(s=>s.id===row.session)).filter((s):s is WorkSession=>Boolean(s)).map(participantName);
   const step = confirmation || (draft.rows.length && !ready.length) ? 2 : nextRows.length ? 1 : 0;
   const showComposer = participants.length > 0 || drafting || draft.instruction.length > 0 || draft.rows.some(row=>row.session);
@@ -308,6 +319,10 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       : item.state==='COMPLETED' ? l('View result','查看成果') : ['FAILED','INTERRUPTED','UNCERTAIN'].includes(item.state) ? l('Inspect execution','核对执行') : l('View progress','查看进度');
     return <li key={item.id}><span><strong>{recipient ? participantName(recipient) : item.provider}</strong> · {task?.title || l('Entire work','整个工作')}
       <small>{stateName(item.state)} · {formatDateTime(item.updated_at,locale)}</small></span>
+      {recipient?.desktop && !task?.stage?.team_id && (recipient.task_id || null)===(item.task_id || null) &&
+        <AgentDesktopView client={client} workId={workId} sessionId={item.session_id} runId={item.id}
+        name={memberLabel(recipient,sourceNames)} suffix={(recipient.native_session_id || recipient.id).slice(-8)}
+        grant={recipient.desktop} active={runIsActive(item.state)} visible={visible && !teamOpen}/>}
       <button type="button" onClick={()=>onOpenRun({sessionId:item.session_id,runId:item.id})}>{action} <span aria-hidden="true">↗</span></button></li>;
   }
   return <section className="desk-command" ref={teamArea} aria-label={l('Work coordination','工作协作')}>
@@ -358,7 +373,8 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
           onClick={()=>{ if (needsTaskSession) onCreate(draft.object!.id,item); else toggleRecipient(item.id); }}>
           <span aria-hidden="true" className="dispatch-monogram">{(item.nickname || item.provider || 'A').slice(0,1).toUpperCase()}</span>
           <span className="dispatch-person-copy"><strong>{name}</strong>
-          <small>{inTeam ? l('Reserved by team','自主协作中') : needsTaskSession && readyHere ? l('Set up for this task','为此任务接入') : (task?.title || l('Entire work','整个工作'))+' · '+(executing ? stateName(executing.state) : connectionLabel)}</small></span>
+          <small>{inTeam ? l('Reserved by team','自主协作中') : needsTaskSession && readyHere ? l('Set up for this task','为此任务接入') : (task?.title || l('Entire work','整个工作'))+' · '+(executing ? stateName(executing.state) : connectionLabel)}</small>
+          {item.desktop && <small title={desktopLabel(item.desktop,zh)}>{desktopLabel(item.desktop,zh)}</small>}</span>
         </button>;
       })}
       {participants.length>6 && <button type="button" onClick={()=>setAllParticipants(!allParticipants)}>{allParticipants?l('Show fewer','收起'):l('Show all','全部成员')+' · '+participants.length}</button>}
@@ -382,7 +398,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       const recipient=sessions.find(s=>s.id===row.session); const locked=busy||protectedRow(row);
       return <div className="dispatch-assignment" key={row.key}>
         {!single && <strong className="dispatch-row-label">{recipient ? participantName(recipient) : row.session}</strong>}
-        {recipient && (row.text || row.preview) && <small className="dispatch-binding">{boundTarget(recipient)} · {recipient.provider==='DEEPSEEK_HARNESS'?l('Text review only','仅文本复核'):recipient.read_only?l('Read only','只读'):l('Scoped write','范围内写入')} · {recipient.scope_root || recipient.scope_id}</small>}
+        {recipient && (row.text || row.preview) && <small className="dispatch-binding">{boundTarget(recipient)} · {memberAccess(recipient)} · {recipient.scope_root || recipient.scope_id}</small>}
         {(!single && customizing || row.text) && !row.run && <textarea rows={2} maxLength={4000} aria-label={l('Individual instruction','分工指令')} disabled={locked} value={row.text}
           placeholder={l('Use the work instruction, or specify this assignment','沿用工作指令，或填写这一项分工')} onChange={e=>{setConfirmation(null);editRow(row.key,old=>({...old,text:e.target.value,preview:undefined}));}}/>}
         {row.run ? <button type="button" onClick={()=>onOpenRun({sessionId:row.session,runId:row.run!})}>{l('View execution','查看执行')} · {row.run.slice(0,8)}</button> : <>
@@ -401,7 +417,8 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       {draft.rows.filter(row=>confirmation.includes(row.key)).map(row=>{
         const recipient=sessions.find(item=>item.id===row.session);
         return <div key={row.key}><strong>{recipient ? participantName(recipient) : row.session} → {boundTarget(recipient)}</strong>
-          {recipient && <small>{recipient.provider==='DEEPSEEK_HARNESS'?l('Text review only','仅文本复核'):recipient.read_only?l('Read only','只读'):l('Scoped write','范围内写入')} · {recipient.scope_root || recipient.scope_id}</small>}
+          {recipient && <small>{memberAccess(recipient)} · {recipient.scope_root || recipient.scope_id}</small>}
+          {recipient?.desktop && <small>{l('Background desktop','后台桌面')} · {desktopLabel(recipient.desktop,zh)}</small>}
           {recipient?.dispatch_readiness?.state==='CAN_START' && recipient.dispatch_readiness.source_kind && <small>{wakeLabel(recipient.dispatch_readiness.source_kind,zh)}</small>}
           <p>{(row.text || draft.instruction).trim()}</p></div>;
       })}

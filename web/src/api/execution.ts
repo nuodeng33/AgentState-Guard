@@ -1,4 +1,5 @@
 import { ApiRequestError, type ApiClient } from './client';
+import { readDesktop, readThread, type AgentDesktop, type CodexThread } from './agentDesktop';
 
 export interface ManagedCapabilities {
   create: boolean; continue: boolean; send: boolean; stream: boolean;
@@ -6,6 +7,8 @@ export interface ManagedCapabilities {
 }
 
 export interface WorkSession {
+  desktop?: AgentDesktop;
+  codex_thread?: CodexThread;
   id: string; work_id: string; provider: string; source_id: string; nickname?: string;
   application_id: string; store_id: string; scope_id: string; scope_root?: string; task_id: string | null;
   status: 'CREATING' | 'CONNECTING' | 'READY' | 'DISCONNECTED' | 'UNCERTAIN' | 'UNAVAILABLE' | 'ARCHIVED';
@@ -32,6 +35,7 @@ export interface ChangeReference {
 
 export interface ExecutionRun {
   id: string; session_id: string; requirement_version: number; status: RunStatus;
+  desktop?: AgentDesktop | null;
   sharedContext?: SharedContext;
   input_summary: string; last_seq: number; coverage: unknown;
   change_refs: (ChangeReference | string)[]; reason_code?: string | null;
@@ -54,6 +58,7 @@ export interface CreateSessionCommand {
   scope_id: string; task_id: string | null; mode: 'NEW' | 'CONTINUE' | 'FORK';
   binding_id: string | null; read_only: boolean; control_consent: true;
   nickname?: string; defer_start?: boolean;
+  desktop?: AgentDesktop;
 }
 
 export interface StartRunCommand {
@@ -118,6 +123,8 @@ export function normalizeSession(value: unknown): WorkSession {
   if (!id) throw new ApiRequestError('Invalid session record');
   const status = text(item.status ?? item.state);
   return { id, work_id: text(item.work_id), nickname: text(item.nickname).slice(0, 120), provider: text(item.provider), source_id: text(item.source_id),
+    desktop: item.provider==='CODEX' && item.source_id==='local' ? readDesktop(item.desktop) : undefined,
+    codex_thread: item.provider==='CODEX' && item.source_id==='local' ? readThread(item.codex_thread) : undefined,
     application_id: text(item.application_id), store_id: text(item.store_id), scope_id: text(item.scope_id),
     scope_root: text(item.scope_root), task_id: text(item.task_id) || null, native_session_id: text(item.native_session_id) || null,
     status: ['CREATING', 'CONNECTING', 'READY', 'DISCONNECTED', 'UNCERTAIN', 'UNAVAILABLE', 'ARCHIVED'].includes(status) ? status as WorkSession['status'] : 'UNAVAILABLE',
@@ -141,7 +148,12 @@ export function normalizeRun(value: unknown): ExecutionRun {
   const status = text(item.status ?? item.state);
   const pending = item.pending_responses ?? item.pending_actions;
   const references = item.change_refs ?? fileResult.change_refs;
+  const snapshot=object(item.input), role=object(snapshot.team).kind;
+  // The same team lead may plan, execute and review. Only the worker turn carries the app.
+  const desktop=role==='PLAN' || role==='REVIEW' || item.history_status==='SUMMARY_ONLY' ? null :
+    snapshot.authorization ? readDesktop(object(snapshot.authorization).desktop) ?? null : undefined;
   return { id, session_id: text(item.session_id), requirement_version: number(item.requirement_version),
+    desktop,
     status: ['PREPARING', 'QUEUED', 'DISPATCHING', 'RUNNING', 'WAITING_APPROVAL', 'WAITING_INPUT', 'CANCELLING', 'FINALIZING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'UNCERTAIN'].includes(status) ? status as RunStatus : 'UNCERTAIN',
     sharedContext: readSharedContext(object(item.input).shared_context),
     input_summary: text(item.input_summary), last_seq: number(item.last_seq ?? item.seq),

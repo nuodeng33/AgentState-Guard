@@ -110,7 +110,8 @@ def file_rules(command, members):
     if len(values) > 12:
         raise WorkError("TEAM_FILE_LIMIT", 422)
     writers = {
-        m["id"] for m in members if not m["read_only"] and m["provider"] == "CODEX"
+        m["id"]: json.loads(m.get("authorization_json", "{}")).get("desktop")
+        for m in members if not m["read_only"] and m["provider"] == "CODEX"
     }
     ids = {m["id"] for m in members}
     result = []
@@ -121,7 +122,9 @@ def file_rules(command, members):
             raise WorkError("TEAM_FILE_PATH_INVALID", 422)
         if sid and sid not in ids:
             raise WorkError("TEAM_RECIPIENT_NOT_SELECTED", 422)
-        if not writers or (sid and sid not in writers):
+        if not any((not sid or sid == member) and
+                   (not grant or grant.get("output_path") == path)
+                   for member, grant in writers.items()):
             raise WorkError("TEAM_FILE_WRITER_REQUIRED", 422)
         if any(p["path"].casefold() == path.casefold() for p in result):
             raise WorkError("TEAM_FILE_DUPLICATE", 422)

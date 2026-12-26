@@ -12,7 +12,7 @@ import WorkSourceReading from './WorkSourceReading';
 import type { WorkArtifactEntry, WorkArtifactRef, WorkContentEntry, WorkReview } from './workContentTypes';
 import WorkDesk from './WorkDesk';
 import type { WorkTeam } from '../api/team';
-import WorkDispatch, { DispatchDrafts, type DispatchObject } from '../components/WorkDispatch';
+import WorkDispatch, { DispatchDrafts, type DispatchObject, type Participant } from '../components/WorkDispatch';
 import { frameTwoCards } from './workbenchViewport';
 import { workExcerpt } from './workExcerpt';
 import WorkAgents, { useWorkAgents, type WorkAgent } from './WorkAgents';
@@ -157,7 +157,6 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const deliveryOpener = useRef<HTMLElement | null>(null); const deliveryReturnsToSession = useRef(false);
   const sessionMemory = useRef(createWorkSessionMemory());
   const [workActivity,setWorkActivity] = useState<{id:string;items:WorkRunActivity[]} | null>(null);
-  type Participant = {id:string;task_id:string|null;name:string};
   const [roster, setRoster] = useState<{workId:string;items:Participant[]} | null>(null);
   const recordParticipants = useCallback((workId:string, items:Participant[]) => {
     if (workRef.current?.id === workId) setRoster({workId,items});
@@ -1010,6 +1009,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
         <div className="work-zoom"><button className="work-icon-button" aria-label={t.zoomOut} onClick={() => zoom(1 / 1.2)}><Icon name="minus" /></button><span>{Math.round((board?.viewport.zoom ?? 1) * 100)}%</span><button className="work-icon-button" aria-label={t.zoomIn} onClick={() => zoom(1.2)}><Icon name="plus" /></button><button className="work-quiet" onClick={fit}><Icon name="fit" />{t.fit}</button></div></div>}
       {inSpace && <div className="work-desk-surface" ref={spaceSurface}>
         <WorkDesk key={work.id} work={work} canOpen={layoutReady} contents={deskContents} onContents={setDeskContents}
+          desktopClient={visible && !layoutLocked ? client : undefined}
           onAssign={assignObject}
           onTeam={() => setTeamOpener(old=>({workId:work.id,nonce:(old?.nonce ?? 0)+1}))}
           team={currentTeam?.workId === work.id ? currentTeam.team : null}

@@ -2,6 +2,7 @@ import { createRef } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import WorkDesk from './WorkDesk';
+import type { ApiClient } from '../api/client';
 import type { WorkArtifactEntry } from './workContentTypes';
 
 const archive: WorkArtifactEntry = { id: 'archive', title: 'Earlier notes', version: 7, requirement_version: 1, created_at: '2026-11-18T18:00:00+08:00' };
@@ -35,6 +36,21 @@ it('uses team run receipts before the activity list catches up and protects earl
   expect(screen.getByText('Skipped')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:/View reason/}));
   expect(onOpenRun).toHaveBeenCalledWith({sessionId:'old-worker',runId:'failed-run'});
+});
+
+it('links a protected app from its workbench stage without reading other screen snapshots',async()=>{
+  const get=vi.fn(async()=>({state:'EXPIRED',run_id:'run-b',session_id:'b',screen_id:null,step:4,
+    app:'BROWSER',input_path:'page.html',reason_code:'DESKTOP_SNAPSHOT_EXPIRED'}));
+  render(<WorkDesk work={work} desktopClient={{get} as unknown as ApiClient}
+    participants={[{id:'b',name:'Reader',task_id:'sound',suffix:'suffix-b',desktop:{app:'BROWSER',input_path:'page.html'}}]}
+    activity={[{id:'run-b',session_id:'b',provider:'CODEX',state:'COMPLETED',requirement_version:2,task_id:'sound',updated_at:'now'}]}
+    canOpen contents={{open:true,allTasks:false,allArtifacts:false}} onContents={vi.fn()}
+    continueButton={createRef()} onContinue={vi.fn()} onOpen={vi.fn()} onOpenRun={vi.fn()} onCreate={vi.fn()}
+    previewArtifact={()=>null}/>);
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:/View desktop.*page.html.*suffix-b/}));
+  await screen.findByText('The temporary view expired.');
+  expect(get.mock.calls).toEqual([['/api/v1/works/show/runs/run-b/desktop']]);
 });
 
 it('shows requests for attention separately without reordering parallel stages and opens exact runs and outputs',()=>{

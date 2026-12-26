@@ -26,6 +26,8 @@ class ExecutionRuntime:
         self.protection = protection
         self.provider_factory = provider_factory
         self.channels = {}
+        from .desktop_runtime import DesktopHub
+        self.desktops=DesktopHub(self)
         self.lock = threading.RLock()
         self.stop_event, self.wake = threading.Event(), threading.Event()
         self.thread = None
@@ -114,6 +116,12 @@ class ExecutionRuntime:
                 conn.execute('UPDATE work_runs SET state=?,reason_code=?,revision=revision+1,updated_at=?,completed_at=? WHERE id=?',
                              (result, 'RUN_NOT_DISPATCHED' if result == 'INTERRUPTED' else 'RUN_RECONCILIATION_REQUIRED', now(), now() if result == 'INTERRUPTED' else None, run_id))
             conn.execute("UPDATE work_sessions SET state='DISCONNECTED',reason_code='CORE_RESTARTED',generation=NULL,revision=revision+1,updated_at=? WHERE state IN ('READY','CONNECTING')", (now(),))
+            # Never retry a native archive if its reply may have been lost.
+            # Release the local slot but retain the outstanding source warning.
+            conn.execute("""UPDATE work_sessions SET state='ARCHIVED',generation=NULL,
+                         revision=revision+1,updated_at=? WHERE state='ARCHIVING'
+                         AND reason_code='CODEX_ARCHIVE_UNCERTAIN'
+                         AND json_extract(capabilities_json,'$.codex_archive_state')='UNAVAILABLE'""", (now(),))
             # Run creation and the stage link commit together. No linked run
             # means a resumed plan can reserve a fresh connection without replaying a turn.
             for plan_id,task_id in conn.execute("""SELECT st.plan_id,st.task_id FROM work_stage_steps st
@@ -184,6 +192,7 @@ class ExecutionRuntime:
                 self._submit('stage:'+plan_id+':'+task_id,self._advance_stage,work_id,plan_id,task_id)
         if current - self.last_check >= 2:
             self.last_check = current
+            self.desktops.sweep()
             self._check_channels(demand=demand)
         if current - self.last_collect >= 300:
             self.last_collect = current
@@ -270,6 +279,8 @@ class ExecutionRuntime:
                 session = service.one('work_sessions', session_id)
                 if session['state'] != 'CONNECTING':
                     return
+                from .targets import native_target, verify_client
+                native_id=native_target(service,session,connecting=True)
                 team_owner = None
                 if session['reason_code'] == 'TEAM_WAKE_REQUESTED':
                     team_owner = service.team_wake_owner(session)
@@ -278,6 +289,12 @@ class ExecutionRuntime:
                 if session['reason_code'] in {'SESSION_WAKE_REQUESTED','TEAM_WAKE_REQUESTED'}:
                     session = service.restore_dispatch_identity(session)
                 self._validate_selection(service, session)
+                authorization = json.loads(session["authorization_json"])
+                desktop = authorization.get("desktop")
+                if desktop:
+                    from .desktop_policy import validate
+                    validate(desktop, {**session, "identity": json.loads(session["identity_json"])},
+                             read_only=bool(session["read_only"]), mode=authorization.get("mode"))
                 if team_owner and service.team_wake_owner(session) != team_owner:
                     return
                 with self.lock:
@@ -294,7 +311,10 @@ class ExecutionRuntime:
                     self.channels[session_id] = channel
                 provider = self._build_provider(session, lambda raw: self._message(session_id, generation, raw))
                 channel['provider'] = provider
+                if desktop:
+                    provider.enable_desktop(desktop, lambda params: self.desktops.invoke(session_id, generation, params))
                 capabilities = provider.initialize()
+                verify_client(provider, session, native_id, service=service)
                 if capabilities.get('resume') is True:
                     channel['resumable'] = True
                 if team_owner and service.team_wake_owner(session) != team_owner:
@@ -303,9 +323,11 @@ class ExecutionRuntime:
                     return
                 if not capabilities.get('read_only_supported' if session['read_only'] else 'write'):
                     raise WorkError(capabilities.get('reason_code', 'EXECUTION_POLICY_UNSUPPORTED'), 422)
-                native_id = session['native_session_id']
-                if session['binding_id']:
-                    native_id = service.conn.execute('SELECT provider_session_id FROM protection_sessions WHERE id=?', (session['binding_id'],)).fetchone()[0]
+                current = service.one('work_sessions', session_id)
+                if (current['state'] != 'CONNECTING' or any(current[k] != session[k] for k in
+                        ('identity_json', 'authorization_json', 'store_id', 'application_id', 'scope_id', 'mode'))
+                        or native_target(service, current, connecting=True) != native_id):
+                    raise WorkError("EXECUTION_PROVIDER_SESSION_ID_MISMATCH")
                 channel['create_dispatched'] = True
                 created = provider.create_session(json.loads(session['identity_json'])['binding']['root'],
                     mode='RESUME' if session['mode'] == 'CONTINUE' else session['mode'], native_session_id=native_id, read_only=bool(session['read_only']))
@@ -313,6 +335,13 @@ class ExecutionRuntime:
                 if not native_id:
                     raise WorkError('SESSION_NATIVE_ID_MISSING')
                 channel['native_session_id'] = native_id
+                if session['provider']=='CODEX' and session['source_id']=='local':
+                    from .codex_threads import label_thread
+                    title=service.work._work(service.conn,session['work_id'])['title']
+                    channel['work_title']=title
+                    name=label_thread(provider,session,title,native_id) or json.loads(session["capabilities_json"]).get('codex_thread_title')
+                    if name:
+                        capabilities['codex_thread_title']=name
                 with self.lock:
                     if self.stop_event.is_set() or self.channels.get(session_id) is not channel:
                         raise WorkError('SESSION_CONNECTION_INTERRUPTED')
@@ -383,6 +412,11 @@ class ExecutionRuntime:
             parts.append(prompt(snapshot['team'],snapshot['input']))
         else:
             parts.append('Current input:\n' + snapshot['input'])
+        from .desktop_policy import instruction
+        from .desktop_runtime import run_grant
+        grant=run_grant(snapshot)
+        if grant:
+            parts.append(instruction(grant))
         return '\n\n'.join(parts)
 
     def _dispatch(self, session_id, run_id):
@@ -393,6 +427,10 @@ class ExecutionRuntime:
                     return
                 self._validate_selection(service, session)
                 snapshot = json.loads(run['input_json'])
+                if (run['session_id']!=session_id or run['scope_id']!=session['scope_id'] or
+                    digest(snapshot)!=run['input_digest'] or snapshot['identity']!=json.loads(session['identity_json']) or
+                    snapshot['authorization']!=json.loads(session['authorization_json'])):
+                    raise WorkError('EXECUTION_IDENTITY_CHANGED')
                 if 'execution_location' in snapshot:
                     placement = service.domains.execution_location(snapshot['identity']['binding'])
                     if placement != snapshot['execution_location']:
@@ -401,10 +439,23 @@ class ExecutionRuntime:
                     channel = self.channels.get(session_id)
                     if not channel or channel['generation'] != run['generation'] or not channel['provider']:
                         raise WorkError('SESSION_CONNECTION_LOST')
+                from .targets import native_target, verify_client
+                verify_client(channel['provider'], session, session['native_session_id'],
+                              service=service, dispatch_run=run_id)
+                with self.lock:
+                    if self.channels.get(session_id) is not channel or channel['generation'] != run['generation']:
+                        raise WorkError('SESSION_CONNECTION_LOST')
                     with service.db.transaction() as conn:
                         row = service.one('work_runs', run_id)
                         if row['state'] != 'QUEUED':
                             return
+                        active=service.one('work_sessions',session_id,row['work_id'])
+                        if (active['state']!='READY' or active['generation']!=run['generation'] or
+                            active['identity_json'] != session['identity_json'] or
+                            active['authorization_json'] != session['authorization_json'] or
+                            native_target(service,active)!=channel['native_session_id'] or
+                            active['native_session_id']!=session['native_session_id']):
+                            raise WorkError('EXECUTION_PROVIDER_SESSION_ID_MISMATCH')
                         if 'team' in snapshot and service._plan_row(snapshot['team']['id'],row['work_id'])['state'] == 'HELD':
                             return
                         if snapshot.get('task'):
@@ -420,7 +471,7 @@ class ExecutionRuntime:
                     channel['output_items'].clear()
                     channel['pending_terminal'].clear()
                     # Wait for the provider acknowledgement before binding an early callback.
-                    channel['match_turn'] = 'team' in snapshot and session['provider'] == 'CODEX'
+                    channel['match_turn'] = ('team' in snapshot or 'desktop' in snapshot['authorization']) and session['provider'] == 'CODEX'
                     channel['awaiting_turn'] = [] if channel['match_turn'] else None
                     channel['awaiting_bytes'] = 0
                 result = channel['provider'].start_turn(session['native_session_id'], self._prompt(snapshot),
@@ -581,6 +632,7 @@ class ExecutionRuntime:
         channel['streaming'] = None
         self._flush(channel)
         run_id = channel['run_id']
+        self.desktops.release(run_id)
         with self.journal() as service, service.db.transaction() as conn:
             row = service.one('work_runs', run_id)
             if row['state'] in TERMINAL or row['state'] in {'FINALIZING', 'UNCERTAIN'}:
@@ -603,6 +655,12 @@ class ExecutionRuntime:
                     pass
                 result = json.loads(row['result_json'])
                 state = {'completed': 'COMPLETED', 'interrupted': 'CANCELLED', 'failed': 'FAILED'}.get(result.get('status'), 'FAILED')
+                issue = None
+                if state == 'COMPLETED':
+                    from .desktop_policy import completion_issue
+                    issue = completion_issue(service, row, file_result)
+                    if issue:
+                        state = 'FAILED'
                 with service.db.transaction() as conn:
                     if service.one('work_runs', run_id)['state'] != 'FINALIZING':
                         return
@@ -610,9 +668,10 @@ class ExecutionRuntime:
                         conn.execute("INSERT OR IGNORE INTO protection_version_dependencies VALUES ('run',?,?)", (run_id, file_result['version_id']))
                         task = json.loads(row['input_json']).get('task') or {}
                         conn.execute("INSERT OR IGNORE INTO protection_work_links SELECT ?,'batch',id,?,'OBSERVED_DURING_MANAGED_RUN',? FROM protection_changes WHERE scope_id=? AND after_id=?", (row['work_id'], task.get('id') or '', now(), row['scope_id'], file_result['version_id']))
-                    service.append(conn, run_id, 'RUN_COMPLETED', {'state': state, 'file_result': file_result})
+                    service.append(conn, run_id, 'RUN_COMPLETED', {'state': state, 'file_result': file_result,
+                                   **({'reason_code': issue} if issue else {})})
                     conn.execute('UPDATE work_runs SET state=?,file_result_json=?,reason_code=?,revision=revision+1,completed_at=?,updated_at=? WHERE id=?',
-                                 (state, encoded(file_result), 'RUN_' + state, now(), now(), run_id))
+                                 (state, encoded(file_result), issue or 'RUN_' + state, now(), now(), run_id))
                     from agentguard.evidence.models import EventType
                     service.ledger(conn, run_id, EventType.SESSION_COMPLETED if state == 'COMPLETED' else EventType.SESSION_FAILED,
                                    state, provider_result=result.get('status'), file_status=file_result['status'], work_id=row['work_id'])
@@ -622,6 +681,7 @@ class ExecutionRuntime:
                     channel['run_id'] = None
 
     def _fail_run(self, run_id, state, reason):
+        self.desktops.release(run_id)
         with self.journal() as service, service.db.transaction() as conn:
             row = service.one('work_runs', run_id)
             if row['state'] in TERMINAL or row['state'] == 'FINALIZING':
@@ -681,6 +741,7 @@ class ExecutionRuntime:
         return receipt
 
     def _cancel(self, session_id, run_id):
+        self.desktops.release(run_id)
         with self.lock:
             channel = self.channels.get(session_id)
             if channel and channel['run_id'] == run_id and channel['cancel_sent']:
@@ -775,6 +836,8 @@ class ExecutionRuntime:
                 self._close_channel(channel)
 
     def _close_channel(self, channel):
+        if channel.get('run_id'):
+            self.desktops.release(channel['run_id'])
         with self.lock:
             if self.channels.get(channel['session_id']) is channel:
                 self.channels.pop(channel['session_id'], None)
@@ -793,6 +856,7 @@ class ExecutionRuntime:
     def close(self):
         self.accepting = False
         self.stop_event.set()
+        self.desktops.close()
         with self.journal() as service, service.db.transaction() as conn:
             for pending_id, in conn.execute("SELECT id FROM work_pending_instructions WHERE state='PENDING'").fetchall():
                 service._pending_transition(conn, service._pending_row(pending_id), 'HELD', 'CORE_SHUTDOWN', now())

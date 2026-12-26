@@ -102,7 +102,7 @@ class ConnectionFailure extends ApiRequestError {}
 type JsonResponse = { response: Response; body: unknown };
 const REQUEST_TIMEOUT_MS = 5000;
 const IO_POST_TIMEOUT_MS = 60000;
-const IO_POST_PATH = /^\/api\/v1\/(?:recovery\/previews|protection\/scopes(?:\/[^/?#]+\/capture)?|device-link\/(?:enable|disable|network\/refresh)|works\/[^/?#]+\/division-preview)$/;
+const IO_POST_PATH = /^\/api\/v1\/(?:recovery\/previews|protection\/scopes(?:\/[^/?#]+\/capture)?|device-link\/(?:enable|disable|network\/refresh)|works\/[^/?#]+\/(?:division-preview|sessions\/[^/?#]+\/codex-archive))$/;
 const DISPATCH_PATH = /^\/api\/v1\/works\/[^/?#]+\/sessions\/[^/?#]+\/dispatch$/;
 const RUN_RECOVERY_PATH = /^\/api\/v1\/works\/[^/?#]+\/runs\/[^/?#]+\/recovery$/;
 // The Core can wait up to 120 seconds for a previously authorized environment.

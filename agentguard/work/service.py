@@ -42,7 +42,7 @@ class WorkService:
         if operation == "run-artifact" and payload.get("artifact_id") is None:
             payload.pop("artifact_id", None)
         if operation == "session-create":
-            for key in ("defer_start", "nickname"):
+            for key in ("defer_start", "nickname", "desktop"):
                 if not payload.get(key):
                     payload.pop(key, None)
         if operation == "team-start":

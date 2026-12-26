@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ApiClient } from '../api/client';
 import { executionBase, normalizeSession, type WorkSession } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
+import { desktopFailure } from '../api/agentDesktop';
 
 export type WakeKind = 'NATIVE' | 'WSL';
 
@@ -12,6 +13,8 @@ export function wakeLabel(kind: WakeKind, zh: boolean) {
 
 export function dispatchFailure(code: string | null | undefined, zh: boolean) {
   if (!code) return '';
+  const desktopMessage=desktopFailure(code,zh);
+  if (desktopMessage) return desktopMessage;
   const reasons: Record<string, [string, string]> = {
     TEAM_MEMBER_RESERVED: ['This agent is reserved by a team. Check team progress instead.', '该会话正参与自主协作，请查看团队进度。'],
     SESSION_ON_DEMAND: ['Starts on first dispatch.', '首次派工时启动。'],

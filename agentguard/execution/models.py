@@ -8,6 +8,24 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from agentguard.work.models import Command
 
 
+class DesktopGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    app: Literal["NOTEPAD","BROWSER"]
+    input_path: str | None = Field(default=None, min_length=1,max_length=240)
+    output_path: str | None = Field(default=None,min_length=1,max_length=120)
+
+
+class StopDesktop(Command):
+    screen_id: UUID
+
+
+class CodexArchive(Command):
+    expected_revision: int = Field(strict=True,ge=1)
+    expected_thread_id: str = Field(min_length=1,max_length=256)
+    archived: bool = Field(strict=True)
+    confirmed: bool = Field(strict=True)
+
+
 class CreateSession(Command):
     expected_revision: int = Field(strict=True, ge=1)
     application_id: str = Field(min_length=1, max_length=96)
@@ -20,6 +38,7 @@ class CreateSession(Command):
     control_consent: Literal[True]
     defer_start: bool = Field(default=False, strict=True)
     nickname: str = Field(default='', max_length=120)
+    desktop: DesktopGrant | None = None
 
 
 class TeamFile(BaseModel):

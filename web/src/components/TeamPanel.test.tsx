@@ -72,6 +72,49 @@ describe('Work team authorization',()=>{
     expect(screen.queryByRole('button',{name:'Resume'})).toBeNull();
     expect(post).not.toHaveBeenCalled();
   });
+
+  it('distinguishes same-name members, app targets and native suffixes directly on team steps',async()=>{
+    const {props,get}=fixture({...team,phase:'WORKING',members:[
+      {session_id:'writer',provider:'CODEX',name:'Editor',read_only:false,native_id_suffix:'09930012',
+        desktop:{app:'NOTEPAD',input_path:'draft.md'}},
+      {session_id:'reviewer',provider:'CODEX',name:'Editor',read_only:true,native_id_suffix:'34211889',
+        desktop:{app:'BROWSER',input_path:'final.html'}}],
+      steps:[assignment,{...assignment,session_id:'reviewer',task_id:'review',title:'Check page',run_id:'run-y'}]});
+    render(<WorkDispatch {...props}/>);
+    const button=await screen.findByRole('button',{name:/View desktop.*Notepad.*draft.md.*09930012.*run-x/});
+    expect(screen.getByRole('button',{name:/View desktop.*Offline browser.*final.html.*34211889.*run-y/})).toBeTruthy();
+    expect(get.mock.calls.some(([path])=>path.endsWith('/desktop'))).toBe(false);
+    fireEvent.click(button);
+    await screen.findByRole('alert');
+    expect(get).toHaveBeenCalledWith('/api/v1/works/work/runs/run-x/desktop');
+    expect(get).not.toHaveBeenCalledWith('/api/v1/works/work/runs/run-y/desktop');
+  });
+
+  it('allows only a matching Notepad export, never a browser or unsaved desktop, as a team writer',async()=>{
+    const {props,post}=fixture();
+    const get=props.client.get;
+    const sessions=['writer','browser','scratch'].map((id,i)=>({
+      id,work_id:'work',provider:'CODEX',source_id:'local',state:'READY',nickname:'Reader',
+      scope_id:id,scope_root:'C:/demo/'+id,native_session_id:'turn-'+(10000001+i),
+      capabilities:{send:true},dispatch_readiness:{state:'READY'},read_only:false,
+      desktop:i===0 ? {app:'NOTEPAD',output_path:'clip.md'} : i===1 ? {app:'BROWSER',input_path:'page.html'} : {app:'NOTEPAD'},
+    }));
+    props.client={...props.client,get:vi.fn(async (path:string)=>path.includes('/sessions?') ?
+      {items:sessions,has_more:false}:get(path))} as unknown as ApiClient;
+    render(<WorkDispatch {...props}/>);
+    click('Autonomous team');
+    for(const suffix of ['10000001','10000002','10000003'])
+      fireEvent.click(await screen.findByRole('checkbox',{name:'Reader · '+suffix}));
+    fireEvent.click(screen.getByText('Deliverable files'));
+    click('Add file check');
+    fireEvent.change(screen.getByLabelText('Relative path'),{target:{value:'other.md'}});
+    expect(screen.getByText(/Notepad can export only/)).toBeTruthy();
+    expect((screen.getByRole('button',{name:'Review team and permissions'}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Relative path'),{target:{value:'clip.md'}});
+    const writers=within(screen.getByLabelText('Check in')).getAllByRole('option');
+    expect(writers.map(row=>row.textContent)).toEqual(['Any selected writable folder','Reader · 10000001']);
+    expect(post).not.toHaveBeenCalled();
+  });
   it.each(['en-US','zh-CN'])('shows the exact default acceptance criteria in %s before allowing a goal-only team',async locale=>{
     const {props,post}=fixture();
     const zh=locale==='zh-CN';
@@ -231,6 +274,11 @@ describe('Work team authorization',()=>{
     }
     expect(fileIssue([{path:'doc.md'},{path:'DOC.md'}],writers,false)).toContain('duplicate');
     expect(fileIssue([{path:'doc.md'}],[],false)).toContain('write access');
+    const limited=[{id:'notes',name:'Notes',output:'clip.md'}];
+    expect(fileIssue([{path:'clip.md'}],limited,false)).toBe('');
+    expect(fileIssue([{path:'wrong.md'}],limited,false)).toContain('authorized filename');
+    expect(fileIssue([{path:'wrong.md',session_id:'notes'}],[...limited,...writers],false)).toContain('authorized filename');
+    expect(fileIssue([{path:'wrong.md'}],[...limited,...writers],false)).toBe('');
   });
 
   it('reuses only the previous sessions and lead in a new opt-in draft, without the old authority or rules',async()=>{

@@ -1,0 +1,19 @@
+.agent-desktop-setup { margin:12px 0; border-block:1px solid var(--border-2); padding-block:4px; }
+.work-sessions .agent-desktop-choice {
+  display:flex; gap:8px; align-items:center; width:100%; min-height:36px; text-align:start;
+  border:0; background:transparent; padding-inline:0; font-size:13px;
+}
+.agent-desktop-choice > span:first-child { flex:1; font-weight:600; }
+.agent-desktop-choice > span:last-child { color:var(--work); font-size:17px; }
+.agent-desktop-setup small { display:block; font-size:12px; padding-block:2px; }
+.agent-app-options { display:flex; align-items:stretch; gap:5px; flex-wrap:wrap; margin:4px 0 8px; }
+.work-sessions .agent-app-options button { font-size:12px; padding:6px 8px; }
+.work-sessions .agent-app-options button[aria-pressed=true] {
+  color:var(--work-strong); border-color:var(--work); background:var(--bg-surface-2); font-weight:600;
+}
+.agent-desktop-consent {
+  border-inline-start:2px solid var(--work); padding:4px 10px; margin:10px 0;
+  font-size:12px; overflow-wrap:anywhere; background:var(--bg-surface-2);
+}
+.agent-desktop-consent p { margin:4px 0; font-size:12px; }
+.agent-desktop-consent [role=alert] { color:var(--st-failed); }

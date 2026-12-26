@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ApiClient } from '../api/client';
+import {ApiActionError, type ApiClient} from '../api/client';
 import type { ExecutionRun, WorkSession } from '../api/execution';
 import WorkSessions, { createWorkSessionMemory } from './WorkSessions';
 import WorkPage from '../pages/WorkPage';
@@ -78,6 +78,188 @@ function promotionFixture() {
 
 async function openSession(id = 'a') { fireEvent.click(await screen.findByRole('button', { name: new RegExp(`CODEX.*native-${id}`) })); await screen.findByLabelText('Execution input'); }
 afterEach(() => { cleanup(); history.replaceState(null, '', '/'); });
+
+describe('optional local desktop grants',()=>{
+  async function setup(fail=false) {
+    const {get,post,props}=fixture();
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.endsWith('/desktop-capabilities')){
+        if(fail)throw Error('not installed');
+        return {apps:[{app:'NOTEPAD',available:true},{app:'BROWSER',available:true}],max_screens:4,max_actions:32};
+      }
+      return original(path);
+    });
+    render(<WorkSessions {...props}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Create session'}));
+    await screen.findByRole('option',{name:/tools\/codex/});
+    fireEvent.change(screen.getByLabelText('Application'),{target:{value:'app'}});
+    await screen.findByRole('option',{name:/\/stores\/one/});
+    fireEvent.change(screen.getByLabelText('Session store'),{target:{value:'store'}});
+    fireEvent.change(screen.getByLabelText('Protected directory'),{target:{value:'scope'}});
+    expect(get.mock.calls.some(([path])=>path.endsWith('/desktop-capabilities'))).toBe(false);
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:/Background desktop/}));});
+    return {get,post};
+  }
+  const approve=()=>fireEvent.click(screen.getByLabelText('Allow ASG to manage this session'));
+  const create=()=>screen.getByRole('button',{name:'Create'}) as HTMLButtonElement;
+  it('keeps desktop detection optional even if the host cannot be queried',async()=>{
+    const {post}=await setup(true);
+    await screen.findByText(/Check unavailable/);
+    approve();
+    fireEvent.click(create());
+    await waitFor(()=>expect(post).toHaveBeenCalledOnce());
+    expect(post.mock.calls[0][1]).not.toHaveProperty('desktop');
+  });
+  it('can authorize a text file with a new output, requiring renewed consent after edits',async()=>{
+    const {post}=await setup();
+    fireEvent.click(await screen.findByRole('button',{name:'Notepad'}));
+    expect(screen.queryByLabelText(/Save as/)).toBeNull();
+    fireEvent.click(screen.getByLabelText('Read only'));
+    const save=screen.getByLabelText(/Save as/);
+    fireEvent.change(screen.getByLabelText('Open text (optional)'),{target:{value:'notes/input.md'}});
+    for(const value of ['../x.txt','elsewhere/a.txt','output.html','C:/other.md','LPT1.txt']){
+      fireEvent.change(save,{target:{value}});
+      approve();
+      expect(create().disabled).toBe(true);
+      fireEvent.submit(create().closest('form')!);
+      expect(post).not.toHaveBeenCalled();
+    }
+    fireEvent.change(save,{target:{value:'result.md'}});
+    expect(create().disabled).toBe(true);
+    approve();
+    fireEvent.click(create());
+    await waitFor(()=>expect(post).toHaveBeenCalledOnce());
+    expect(post.mock.calls[0][1]).toMatchObject({read_only:false,mode:'NEW',
+      desktop:{app:'NOTEPAD',input_path:'notes/input.md',output_path:'result.md'}});
+  });
+  it('requires a protected local HTML page and never carries a previous text output into a browser',async()=>{
+    const {post}=await setup();
+    fireEvent.click(await screen.findByRole('button',{name:'Notepad'}));
+    fireEvent.click(screen.getByLabelText('Read only'));
+    fireEvent.change(screen.getByLabelText(/Save as/),{target:{value:'notes.txt'}});
+    fireEvent.click(screen.getByRole('button',{name:'Offline browser'}));
+    expect(screen.queryByLabelText(/Save as/)).toBeNull();
+    for(const value of ['https://outside.invalid/x.htm','../index.html','notes.txt']){
+      fireEvent.change(screen.getByLabelText('Local HTML page'),{target:{value}});
+      approve();
+      expect(create().disabled).toBe(true);
+    }
+    fireEvent.change(screen.getByLabelText('Local HTML page'),{target:{value:'report/index.html'}});
+    approve();
+    fireEvent.click(create());
+    await waitFor(()=>expect(post).toHaveBeenCalledOnce());
+    expect((post.mock.calls[0][1] as {desktop:unknown}).desktop).toEqual({app:'BROWSER',input_path:'report/index.html'});
+  });
+  it('clears the desktop grant when switching from a new Codex member to an existing thread',async()=>{
+    const {post}=await setup();
+    fireEvent.click(await screen.findByRole('button',{name:'Notepad'}));
+    fireEvent.click(screen.getByLabelText('Continue existing'));
+    await screen.findByRole('option',{name:/Existing · native-external/});
+    expect(screen.queryByRole('button',{name:/Background desktop/})).toBeNull();
+    fireEvent.change(screen.getByLabelText('Existing session'),{target:{value:'exact-binding'}});
+    approve();
+    fireEvent.click(create());
+    await waitFor(()=>expect(post).toHaveBeenCalledOnce());
+    expect(post.mock.calls[0][1]).not.toHaveProperty('desktop');
+  });
+});
+
+describe('Codex thread archive and restore',()=>{
+  function threadFixture(run?:ExecutionRun,initial:Partial<WorkSession>={}){
+    const f=fixture(run);
+    const original=f.get.getMockImplementation()!;
+    const value:WorkSession={...session('a'),scope_root:'/work/episode',
+      codex_thread:{owned:true,title:'Edit captions',archive_state:'LOCAL'},...initial};
+    f.get.mockImplementation(async path=>{
+      if(path.endsWith('/sessions/a'))return value;
+      if(path.includes('/sessions?'))return {items:[value],has_more:false};
+      return original(path);
+    });
+    f.post.mockImplementation(async (_path,body)=>{
+      const {archived}=body as {archived:boolean};
+      value.status='ARCHIVED';
+      value.revision++;
+      value.codex_thread!.archive_state=archived?'ARCHIVED':'RESTORED';
+      return {session_id:'a',state:'ARCHIVED',revision:value.revision,archived};
+    });
+    return f;
+  }
+  it('archives the owned source after checking its exact target and can restore only that conversation',async()=>{
+    const {props,post}=threadFixture();
+    render(<WorkSessions {...props}/>);
+    await openSession();
+    expect(screen.getByRole('button',{name:'Archive in ASG only'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Archive in Codex too'}));
+    const dialog=screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Edit captions · native-a');
+    expect(dialog.textContent).toContain('/work/episode');
+    expect(dialog.textContent).toContain('child threads');
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Confirm archive'}));
+    fireEvent.click(await screen.findByRole('button',{name:'Restore in Codex'}));
+    expect(screen.getByRole('dialog').textContent).toContain('dispatch disabled');
+    fireEvent.click(screen.getByRole('button',{name:'Confirm restore'}));
+    await screen.findByText(/Restored in Codex/);
+    expect(post.mock.calls).toEqual([true,false].map((archived,i)=>['/api/v1/works/work-a/sessions/a/codex-archive',
+      {archived,confirmed:true,expected_revision:2+i,expected_thread_id:'native-a',request_id:expect.any(String)}]));
+    expect((screen.getByRole('button',{name:'Archive in ASG only'}) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('handles an old ASG archive without trusting an unmatched source receipt',async()=>{
+    const {props,post}=threadFixture(undefined,{status:'ARCHIVED'});
+    post.mockResolvedValueOnce({session_id:'different',archived:true,revision:6,state:'ARCHIVED'});
+    render(<WorkSessions {...props}/>);
+    fireEvent.click(await screen.findByRole('button',{name:/CODEX.*native-a/}));
+    fireEvent.click(await screen.findByRole('button',{name:'Archive in Codex too'}));
+    expect(screen.queryByLabelText('Execution input')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Confirm archive'}));
+    await screen.findByText(/No matching receipt/);
+    expect(screen.queryByRole('button',{name:'Restore in Codex'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Confirm archive'}));
+    await screen.findByRole('button',{name:'Restore in Codex'});
+    expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+  });
+  it('offers a read-only refresh after Codex reports uncertainty, without repeating an archive',async()=>{
+    const {props,post}=threadFixture();
+    post.mockRejectedValueOnce(new ApiActionError(409,'CODEX_ARCHIVE_UNCERTAIN'));
+    render(<WorkSessions {...props}/>);
+    await openSession();
+    fireEvent.click(screen.getByRole('button',{name:'Archive in Codex too'}));
+    fireEvent.click(screen.getByRole('button',{name:'Confirm archive'}));
+    await screen.findByText(/Could not confirm the Codex change/);
+    expect(screen.queryByRole('button',{name:'Confirm archive'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Reload session'}));
+    await screen.findByRole('button',{name:'Archive in Codex too'});
+    expect(post).toHaveBeenCalledOnce();
+  });
+  it.each([{owned:false,archive_state:'LOCAL' as const},{owned:true,archive_state:'UNAVAILABLE' as const}])(
+    'withholds source actions for unowned or unavailable threads %#',async flags=>{
+      const {props}=threadFixture(undefined,{codex_thread:{title:'Notes',...flags}});
+      render(<WorkSessions {...props}/>);
+      await openSession();
+      expect(screen.queryByRole('button',{name:/Archive in Codex too|Restore in Codex/})).toBeNull();
+    });
+  it('blocks source archive during a run and exposes the desktop only on an explicit request',async()=>{
+    const {props,get,post}=threadFixture(execution('RUNNING'),{desktop:{app:'NOTEPAD',input_path:'notes.md'}});
+    render(<WorkSessions {...props}/>);
+    await openSession();
+    await screen.findByRole('button',{name:/View desktop.*Notepad.*notes.md.*native-a/});
+    expect((screen.getByRole('button',{name:'Archive in Codex too'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(get.mock.calls.some(([path])=>path.endsWith('/desktop'))).toBe(false);
+    expect(post).not.toHaveBeenCalled();
+  });
+  it('uses only sanitized desktop activity and hides desktop access during lead planning',async()=>{
+    const {props,stream}=threadFixture({...execution(),input:{team:{kind:'PLAN'},authorization:{desktop:{app:'NOTEPAD'}}}} as ExecutionRun,
+      {desktop:{app:'NOTEPAD',input_path:'notes.md'}});
+    stream.mockResolvedValueOnce(eventResponse('data: '+JSON.stringify({kind:'DESKTOP',seq:1,created_at:'now',payload:{
+      app:'NOTEPAD',step:3,last_action:'append',text:'private-input-not-for-display'}})+'\n\n'));
+    render(<WorkSessions {...props}/>);
+    await openSession();
+    await screen.findByText('Notepad · Step 3 · Appended text');
+    expect(screen.queryByRole('button',{name:/View desktop/})).toBeNull();
+    expect(screen.queryByText('private-input-not-for-display')).toBeNull();
+  });
+});
 
 describe('work session management', () => {
   it('accepts a background-startable session without a separate manual reconnect',async()=>{

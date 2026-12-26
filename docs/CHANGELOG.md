@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-27 — Private application sessions and Codex conversations
+
+- A local Codex member can open a private Windows 10 Notepad or a separate headless Chrome instance on demand. Work cards show the assigned application, current action and a temporary view. Ending the desktop revokes access for that run.
+- The editor reads a captured text file. Core can save one authorized new file, then checks the captured result against the editor readback. The browser can use controls in one authorized offline HTML page.
+- Launch and dispatch now recheck the selected provider, installation, store, workspace and session. Codex continuation checks the last provider turn. The Work view distinguishes members with the same name.
+- New local Codex threads carry a Work label and their native ID suffix. Archiving in Codex is an explicit action, separate from a local archive. Restoring the thread leaves the ASG session archived.
+- [Usage, limits and verification](WORK_PRIVATE_DESKTOP_20261227.md)
+
 ## 2026-12-27 — Background execution and delivery checks
 
 - [Windows x64 build c03990e](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924/artifacts/17924122757) · [Windows build and installation checks](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924) · [Core CI](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798978)

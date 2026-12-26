@@ -544,7 +544,7 @@ describe('finite API response deadlines', () => {
       expect(calls).toHaveLength(2);
     } finally {vi.useRealTimers();}
   });
-  it.each(['/api/v1/works/w/division-preview', '/api/v1/recovery/previews', '/api/v1/protection/scopes', '/api/v1/protection/scopes/scope-1/capture', '/api/v1/device-link/enable', '/api/v1/device-link/disable', '/api/v1/device-link/network/refresh'])('allows slow bounded I/O POST %s', async path => {
+  it.each(['/api/v1/works/w/sessions/s/codex-archive','/api/v1/works/w/division-preview', '/api/v1/recovery/previews', '/api/v1/protection/scopes', '/api/v1/protection/scopes/scope-1/capture', '/api/v1/device-link/enable', '/api/v1/device-link/disable', '/api/v1/device-link/network/refresh'])('allows slow bounded I/O POST %s', async path => {
     vi.useFakeTimers();
     try {
       const { fetchImpl, calls } = mockFetch([() => jsonResponse({ token: 'a' }), () => new Promise(resolve => setTimeout(() => resolve(jsonResponse({ status: 'READY' })), 8735))]);
@@ -563,7 +563,7 @@ describe('finite API response deadlines', () => {
       await vi.advanceTimersByTimeAsync(1); expect(await pending).toMatchObject({ reasonCode: 'API_REQUEST_TIMEOUT' }); expect(calls).toHaveLength(2);
     } finally { vi.useRealTimers(); }
   });
-  it.each(['/api/v1/recovery/previews', '/api/v1/device-link/enable', '/api/v1/works/w/runs/r/recovery'])('bounds stalled I/O POST %s at 60 seconds without replay', async path => {
+  it.each(['/api/v1/recovery/previews', '/api/v1/device-link/enable', '/api/v1/works/w/runs/r/recovery','/api/v1/works/w/sessions/s/codex-archive'])('bounds stalled I/O POST %s at 60 seconds without replay', async path => {
     vi.useFakeTimers();
     try {
       const { fetchImpl, calls } = mockFetch([() => jsonResponse({ token: 'a' }), () => new Promise(() => {})]);

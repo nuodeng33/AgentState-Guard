@@ -1,4 +1,5 @@
 import { ApiRequestError } from './client';
+import { readDesktop, type AgentDesktop } from './agentDesktop';
 import { canDispatch, type RunStatus, type WorkSession } from './execution';
 
 export type TeamFileRule = { path:string; session_id?:string|null; contains?:string };
@@ -47,7 +48,8 @@ export interface WorkTeam {
   requirement_version: number;
   lead_session_id: string;
   session_ids: string[];
-  members?: {session_id:string; name:string; provider:string; read_only:boolean}[];
+  members?: {session_id:string; name:string; provider:string; read_only:boolean;
+    desktop?:AgentDesktop | null; native_id_suffix?:string | null}[];
   sharing_enabled: boolean;
   steps: TeamStep[];
   result: { artifact_id: string; version: number; title: string; body: string } | null;
@@ -104,6 +106,10 @@ export function readTeamSnapshot(value: TeamSnapshot, workId: string): TeamSnaps
   if (!team?.id || (team.work_id && team.work_id !== workId) || !Number.isSafeInteger(team.revision) ||
     !['ACTIVE','PAUSED','HELD','STOPPED','COMPLETED'].includes(team.state) ||
     !Array.isArray(team.session_ids) || !team.session_ids.includes(team.lead_session_id) ||
+    (team.members != null && (!Array.isArray(team.members) || team.members.some(member =>
+      !member || !team.session_ids.includes(member.session_id) || typeof member.name !== 'string' ||
+      (member.native_id_suffix != null && typeof member.native_id_suffix !== 'string') ||
+      (member.desktop != null && (member.provider!=='CODEX' || !readDesktop(member.desktop)))))) ||
     !Array.isArray(team.steps) || team.steps.some(step => !step?.task_id || !team.session_ids.includes(step.session_id) ||
       (step.handoff != null && !validHandoff(step.handoff))) ||
     !validChecks(team) || (team.feedback != null && typeof team.feedback !== 'string') ||

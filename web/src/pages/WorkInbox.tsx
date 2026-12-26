@@ -4,6 +4,7 @@ import { inboxCategories, readInbox, type InboxCategory, type InboxEntry, type W
 import { useI18n } from '../i18n/I18nProvider';
 import { formatDateTime } from '../i18n/format';
 import './WorkInbox.css';
+import { desktopFailure } from '../api/agentDesktop';
 
 type Props = { client: ApiClient; visible: boolean; onSelect: (row: InboxEntry) => void };
 const pageSize = 50;
@@ -51,7 +52,7 @@ function describe(row: InboxEntry, zh: boolean) {
     row.target === 'DELIVERY' ? ['查看交付', 'Open delivery'] :
     row.target === 'ARTIFACT' ? ['打开成果', 'Open result'] :
     row.category === 'ATTENTION' ? ['查看原因', 'Inspect'] : ['查看进度', 'View progress'];
-  return { state, action: action[index] };
+  return { state: desktopFailure(row.reason_code,zh) || state, action: action[index] };
 }
 
 function Marker({kind}: {kind: InboxCategory}) {

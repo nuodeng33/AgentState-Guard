@@ -2,6 +2,16 @@
 
 Local-first environment state guard for AI development environments.
 
+## 2026-12-27 · 独立后台桌面与 Codex 对话整理
+
+「会话管理」新建本机 Codex 成员时，可展开「后台桌面（可选）」，选经典记事本或离线浏览器。指定文件和成员后直接派工，或交给带队人分配。在任务卡点「查看桌面」可以看操作结果、缩放画面或结束本次桌面。关闭预览会让任务继续运行。
+
+Windows 实测从四人中选三人。DSH 分工，两名同名 Codex 分别在记事本改稿和 Chrome 填表，DSH 收齐文件和核验回执后复核。未选中的同名成员保持未启动。当前支持 Windows 10 经典记事本和 Windows 上机器级安装的 64 位 Chrome 单文件离线页。
+
+ASG 新建的本机 Codex 对话会标注工作、成员和会话尾号。可以选「仅在 ASG 归档」或「同时归档到 Codex」。从已归档列表恢复到 Codex 后，ASG 保持停派。
+
+[操作步骤、兼容性与实测](docs/WORK_PRIVATE_DESKTOP_20261227.md) · [更新记录](docs/CHANGELOG.md)
+
 ## 2026-12-27 · 后台协作与文件验收
 
 [下载 Windows x64 安装包](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924/artifacts/17924122757) · [Windows 构建与安装检查](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798924) · [Core CI](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51977798978)

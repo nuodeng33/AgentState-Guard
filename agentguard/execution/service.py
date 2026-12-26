@@ -150,6 +150,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         if previous is not None:
             return previous
         selected = self.validate_selection(command.application_id, command.store_id, command.scope_id)
+        from .desktop_policy import validate as validate_desktop
+        desktop = validate_desktop(command.desktop,selected,read_only=command.read_only,mode=command.mode)
         if command.defer_start and (command.mode != 'NEW' or command.task_id or
                                     selected['provider'] not in {'CODEX', 'DEEPSEEK_HARNESS'}):
             raise WorkError('DEFERRED_SESSION_REQUIRES_NEW_MEMBER', 422)
@@ -175,6 +177,11 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
 
         def apply(conn, timestamp):
             self.work._work(conn, work_id, command.expected_revision)
+            if native_id and conn.execute(
+                    """SELECT 1 FROM work_sessions WHERE source_id=? AND store_id=? AND provider=?
+                       AND native_session_id=? AND json_extract(authorization_json,'$.desktop') IS NOT NULL""",
+                    (selected['source_id'], command.store_id, selected['provider'], native_id)).fetchone():
+                raise WorkError('DESKTOP_SESSION_RESERVED')
             task_id = str(command.task_id) if command.task_id else None
             if task_id and not conn.execute('SELECT 1 FROM work_tasks WHERE work_id=? AND id=?', (work_id, task_id)).fetchone():
                 raise WorkError('WORK_TASK_NOT_FOUND', 404)
@@ -186,6 +193,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
             authorization = {'consent': True, 'mode': command.mode, 'read_only': command.read_only,
                              'identity_digest': digest(selected['identity']), 'request_id': str(command.request_id),
                              'approved_at': timestamp}
+            if desktop:
+                authorization['desktop'] = desktop
             state, reason = 'CONNECTING', 'SESSION_CONNECTION_QUEUED'
             if command.defer_start:
                 authorization['on_demand'] = True
@@ -246,6 +255,12 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
     def _session_public(self, row):
         row['dispatch_readiness'] = self.dispatch_readiness(row)
         row['scope_root'] = json.loads(row['identity_json'])['binding']['root']
+        grant = json.loads(row['authorization_json'])
+        if grant.get('desktop'):
+            row['desktop'] = grant['desktop']
+        if row["provider"]=="CODEX":
+            from .codex_threads import public_thread
+            row["codex_thread"]=public_thread(row)
         for key in ('identity_json', 'authorization_json'):
             row.pop(key)
         row['capabilities'] = json.loads(row.pop('capabilities_json'))
@@ -266,6 +281,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
             session = self.one('work_sessions', session_id)
             if session['state'] == 'ARCHIVED':
                 raise WorkError('SESSION_ARCHIVED')
+            if session['state'] != 'CONNECTING':
+                raise WorkError('SESSION_CONNECTION_INTERRUPTED')
             if session['native_session_id'] and session['mode'] == 'CONTINUE' and session['native_session_id'] != native_id:
                 raise WorkError('EXECUTION_PROVIDER_SESSION_ID_MISMATCH')
             self.require_distinct_session(session, native_id)
@@ -298,6 +315,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
             row = self.one('work_sessions', session_id, work_id)
             if row['revision'] != command.expected_revision:
                 raise WorkError('SESSION_REVISION_CONFLICT')
+            if row['state'] == 'ARCHIVING':
+                raise WorkError('CODEX_THREAD_BUSY')
             if archive and conn.execute('SELECT 1 FROM work_runs WHERE session_id=? AND state IN (' + ','.join('?' * len(ACTIVE)) + ')', (session_id, *ACTIVE)).fetchone():
                 raise WorkError('SESSION_BUSY')
             if archive:
@@ -327,6 +346,10 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
                 raise WorkError('SESSION_REVISION_CONFLICT')
             authorization = {'consent': True, 'identity_digest': digest(selected['identity']),
                              'read_only': bool(row['read_only']), 'approved_at': timestamp, 'request_id': str(command.request_id)}
+            old_grant=json.loads(current['authorization_json'])
+            for key in ('mode','desktop'):
+                if key in old_grant:
+                    authorization[key]=old_grant[key]
             team = self.reserved_team(session_id)
             if team:
                 if team[1] != 'HELD' or team[2] in {'TEAM_PAUSED', 'TEAM_ROUND_LIMIT'}:
@@ -562,6 +585,12 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
                     if team_input:
                         snapshot['team'] = team_input
                     snapshot['stage_plan'] = self.stage_handoff(conn,work_id,*_plan_step,share=not team_input and shared['status'] != 'OFF')
+                if snapshot['authorization'].get('desktop'):
+                    from .desktop_runtime import run_grant
+                    from .desktop_policy import preflight
+                    grant = run_grant(snapshot)
+                    if grant:
+                        preflight(self, scope['latest_id'], row['scope_id'], grant)
                 self.verify_shared_context(work_id, shared)
                 if shared['status'] != 'OFF':
                     snapshot['shared_context'] = shared

@@ -13,6 +13,7 @@ from agentguard.execution.models import (
     AuthorizeStages,
     CancelPendingInstruction,
     CancelRun,
+    CodexArchive,
     ConnectSession,
     ContextPreview,
     CreateSession,
@@ -23,6 +24,7 @@ from agentguard.execution.models import (
     SessionMutation,
     StartRun,
     StartTeam,
+    StopDesktop,
     TeamFilesPreview,
     WorkSharing,
 )
@@ -246,6 +248,37 @@ def execution_router(runtime, planner=lambda: None):
             runtime._submit('response:' + str(run_id) + ':' + command.action_ref,
                             runtime.send_response, str(session_id), str(run_id), command)
         return result
+
+    def private_action(method,*args):
+        headers={'Cache-Control':'no-store'}
+        try:
+            return JSONResponse(method(*args),headers=headers)
+        except WorkError as error:
+            return JSONResponse({'reason_code':error.code},status_code=error.status,headers=headers)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error, KeyError, TypeError):
+            return JSONResponse({'reason_code':'EXECUTION_STORAGE_UNAVAILABLE'},status_code=503,headers=headers)
+
+    @router.post('/{session_id}/codex-archive')
+    def archive_codex(work_id: UUID, session_id: UUID, command: CodexArchive):
+        from agentguard.execution.codex_threads import manage_thread
+        return private_action(manage_thread,runtime,str(work_id),str(session_id),command)
+
+    @root.get('/desktop-capabilities')
+    def desktop_support(work_id: UUID):
+        from agentguard.execution.desktop_policy import capabilities
+        def read():
+            with runtime.journal() as service:
+                service.work._work(service.conn,str(work_id))
+            return capabilities()
+        return private_action(read)
+
+    @root.get('/runs/{run_id}/desktop')
+    def desktop(work_id: UUID,run_id: UUID):
+        return private_action(runtime.desktops.view,str(work_id),str(run_id))
+
+    @root.post('/runs/{run_id}/desktop/stop')
+    def stop_desktop(work_id: UUID,run_id: UUID,command: StopDesktop):
+        return private_action(runtime.desktops.view,str(work_id),str(run_id),command)
 
     root.include_router(router)
 

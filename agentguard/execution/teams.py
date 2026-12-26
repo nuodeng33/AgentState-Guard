@@ -22,6 +22,7 @@ def _fingerprint(session):
 
     identity = json.loads(session["identity_json"])
     identity["binding"].pop("epoch", None)
+    desktop = json.loads(session["authorization_json"]).get("desktop")
     return digest(
         [
             session[key]
@@ -37,6 +38,7 @@ def _fingerprint(session):
             )
         ]
         + [identity]
+        + ([desktop] if desktop else [])
     )
 
 
@@ -195,7 +197,7 @@ class TeamMixin:
         return _rows(
             self.conn.execute(
                 """
-            SELECT m.*,s.provider,s.read_only,s.scope_id FROM work_team_members m
+            SELECT m.*,s.provider,s.read_only,s.scope_id,s.authorization_json FROM work_team_members m
             JOIN work_sessions s ON s.id=m.session_id WHERE plan_id=? ORDER BY m.alias""",
                 (plan_id,),
             )
@@ -293,6 +295,10 @@ class TeamMixin:
                         "name": m["name"],
                         "provider": m["provider"],
                         "read_only": bool(m["read_only"]),
+                        "desktop": json.loads(m["authorization_json"]).get("desktop"),
+                        "native_id_suffix": m["native_id"][-8:]
+                        if m["native_id"]
+                        else None,
                     }
                     for m in members
                 ],
@@ -552,6 +558,20 @@ class TeamMixin:
             }
             for m in members
         ]
+        for row, member in zip(roster, members):
+            desktop = json.loads(member["authorization_json"]).get("desktop")
+            if desktop:
+                row["private_application"] = desktop["app"]
+                if desktop.get("output_path"):
+                    row["output_path"] = desktop["output_path"]
+                row["capability"] = (
+                    "Only the private application, no shell. Use asg_desktop. "
+                    + (
+                        "Can create exactly the authorized output file."
+                        if desktop.get("output_path")
+                        else "Cannot write files."
+                    )
+                )
         lead_alias = next(m["alias"] for m in members if m["session_id"] == lead)
         instruction = team_protocol.plan_instruction(
             roster, lead_alias, team["feedback"]
@@ -890,9 +910,7 @@ class TeamMixin:
                     if not repair and remaining >= 3:
                         raise WorkError("TEAM_PLAN_TOO_LARGE")
                     summary = f"剩余 {remaining} 次，本次分工需要 {len(data.assignments)} 次执行和 1 次复核。"
-                    self._hold_at_run_limit(
-                        plan_id, task_id, summary, encoded(refs)
-                    )
+                    self._hold_at_run_limit(plan_id, task_id, summary, encoded(refs))
                     return
             except WorkError as error:
                 # One format repair, never a repeated worker turn or an expanded roster.

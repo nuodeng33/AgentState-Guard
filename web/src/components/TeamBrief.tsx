@@ -3,6 +3,7 @@ import type { ApiClient } from '../api/client';
 import { canDispatch, executionBase, runIsActive, type WorkSession } from '../api/execution';
 import { eligibleForTeam, type TeamFileRule, type TeamInstruction, type WorkTeam } from '../api/team';
 import { useI18n } from '../i18n/I18nProvider';
+import { desktopAccess, desktopLabel } from '../api/agentDesktop';
 import type { WorkRunActivity } from './WorkExecutionStatus';
 import TeamPreview from './TeamPreview';
 import TeamRequirements, {defaults, fileIssue} from './TeamRequirements';
@@ -47,9 +48,11 @@ export default function TeamBrief({ client, workId, version, revision, sharing, 
     selected.length >= 2 && selected.length <= 8 && selected.some(s => s.id === lead);
   const signature = JSON.stringify([revision, sharing, draft, criteria, selected.map(s =>
     [s.id, sessionName(s), s.provider, s.source_id, s.native_session_id, s.scope_id, s.scope_root,
-      s.read_only, s.dispatch_readiness?.state, s.dispatch_readiness?.source_kind])]);
+      s.read_only, s.desktop, s.dispatch_readiness?.state, s.dispatch_readiness?.source_kind])]);
   const current = valid && signature === review?.signature;
-  const writers = selected.filter(s => s.provider==='CODEX' && !s.read_only).map(s=>({id:s.id,name:label(s)}));
+  const writers = selected.filter(s => s.provider==='CODEX' && !s.read_only &&
+    (!s.desktop || s.desktop.app==='NOTEPAD' && !!s.desktop.output_path))
+    .map(s=>({id:s.id,name:label(s),output:s.desktop?.output_path}));
   const {runs,parallel} = defaults(draft);
   const filesError = fileIssue(review?.files ?? draft.files ?? [],writers,zh);
 
@@ -81,11 +84,13 @@ export default function TeamBrief({ client, workId, version, revision, sharing, 
 
   function label(s: WorkSession) {
     const name = sessionName(s);
-    return candidates.some(other => other !== s && sessionName(other) === name) ? name + ' · ' + s.id.slice(0, 8) : name;
+    return candidates.some(other => other !== s && sessionName(other) === name) ?
+      name + ' · ' + (s.native_session_id || s.id).slice(-8) : name;
   }
 
   function access(s: WorkSession) {
     if (s.provider === 'DEEPSEEK_HARNESS') return zh ? '仅文本' : 'Text only';
+    if (s.desktop) return desktopAccess(s.desktop,zh);
     return s.read_only ? (zh ? '只读' : 'Read only') : (zh ? '可写入' : 'Can write');
   }
 
@@ -99,6 +104,7 @@ export default function TeamBrief({ client, workId, version, revision, sharing, 
       {s.dispatch_readiness?.state === 'CAN_START' && (s.dispatch_readiness.source_kind === 'WSL' ?
         (zh ? ' · 按需启动 WSL' : ' · Starts WSL on demand') : (zh ? ' · 按需启动' : ' · On demand'))}
       {location && <> · <bdi>{abbreviated && '…/'}{location}</bdi></>}</small>
+      {s.desktop && <small title={desktopLabel(s.desktop,zh)}>{desktopLabel(s.desktop,zh)}</small>}
       {abbreviated && <details className="team-scope">
         <summary>{zh ? '完整目录' : 'Full path'}</summary><bdi>{path}</bdi>
       </details>}</>;
@@ -128,6 +134,8 @@ export default function TeamBrief({ client, workId, version, revision, sharing, 
           <span>{s.id === lead ? (zh ? '带队与复核' : 'Lead & review') : (zh ? '执行' : 'Execute')}</span>
           {scope(s,true)}</li>)}
     </ul>
+    {selected.some(s=>s.desktop) && <small>{zh?'授权的成员可以操作所列后台软件，并接收其中的文字和控件信息。':
+      'The listed apps and their text and controls are available to the authorized members.'}</small>}
     <section className="team-contract" aria-label={zh ? '文件检查' : 'File checks'}>
       <strong>{zh ? '文件检查' : 'File checks'}</strong>
       {review.failed ? <div role="alert">
