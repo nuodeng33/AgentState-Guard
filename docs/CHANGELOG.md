@@ -4,6 +4,7 @@
 
 - Guide an active, verified Windows DSH session at its next step. Check the receipt and the later inbox claim separately. Keep superseded planning and review drafts out of assignments and delivery.
 - Run a single Kimi Code reviewer in a verified Linux or connected WSL sandbox. Confirm the model and endpoint before creation. Guidance uses the active prompt only. File tools, automatic dispatch and resumption are disabled.
+- When reopening a saved agent immediately after startup, briefly wait for the first environment observation before validating the original grant. No launch request is replayed.
 - Preserve Codex turn guidance. A stale target, ambiguous reply or malformed message never starts a replacement prompt. The work timeline links directly to the original draft.
 - No database migration. [Setup and limits](AGENT_GUIDANCE_20261227.md) · [Acceptance](verification/AGENT_GUIDANCE_20261227.json)
 

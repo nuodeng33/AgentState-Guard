@@ -496,7 +496,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       if (live.current) await completed(result);
     } catch (err) {
       if (err instanceof ApiActionError && err.reasonCode?.endsWith('REVISION_CONFLICT')) memory.commands.delete(key);
-      if (live.current) setError(err instanceof ApiActionError && err.reasonCode && (path.endsWith('/dispatch') || /^(DSH|KIMI)_/.test(err.reasonCode))
+      if (live.current) setError(err instanceof ApiActionError && err.reasonCode && (path.endsWith('/dispatch') || /^(DSH|KIMI)_/.test(err.reasonCode) ||
+        ['DISCOVERY_SOURCE_NOT_CURRENT','EXECUTION_RUNTIME_UNAVAILABLE'].includes(err.reasonCode))
         ? dispatchFailure(err.reasonCode, zh) : safeError(err));
     } finally { busyRef.current = false; if (live.current) setBusy(false); }
   }

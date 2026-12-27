@@ -16,6 +16,8 @@ export function dispatchFailure(code: string | null | undefined, zh: boolean) {
   const desktopMessage=desktopFailure(code,zh);
   if (desktopMessage) return desktopMessage;
   const reasons: Record<string, [string, string]> = {
+    DISCOVERY_SOURCE_NOT_CURRENT: ['The selected environment is not ready. Refresh discovery and check its connection before retrying.', '所选环境尚未就绪。请刷新发现，确认环境已连接后重试。'],
+    EXECUTION_RUNTIME_UNAVAILABLE: ['Execution is unavailable. Check the Core connection before retrying.', '执行服务暂不可用，请确认 Core 已连接后重试。'],
     TEAM_MEMBER_RESERVED: ['This agent is reserved by a team. Check team progress instead.', '该会话正参与自主协作，请查看团队进度。'],
     SESSION_ON_DEMAND: ['Starts on first dispatch.', '首次派工时启动。'],
     DSH_TEXT_PROFILE_UNVERIFIED: ['This DSH installation did not pass the text-only profile check.', '此 DSH 安装未通过纯文本执行配置核验。'],

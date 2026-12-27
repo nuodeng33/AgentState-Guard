@@ -28,6 +28,14 @@
       "wrong_member_rejected": true,
       "request_replay_idempotent": true,
       "unselected_member_asleep": true
+    },
+    "same_turn_corrections": {
+      "accepted": 2,
+      "claims_in_send_order": 2,
+      "dispatches": 1,
+      "both_independent_references_preserved": true,
+      "final_time": "11:50",
+      "prior_times_absent": true
     }
   },
   "team": {
@@ -88,5 +96,15 @@
     "The receipt describes transport. Check actual output separately.",
     "Kimi can stop the current generation and regenerate under the original prompt. No Moonshot billing credentials were used.",
     "No Claude Code, Gemini CLI or arbitrary ACP steering is claimed."
-  ]
+  ],
+  "windows_upgrade": {
+    "from_commit": "0e7cb855af090d913a0165955d7bb3baa81c1a8d",
+    "to_commit": "b99058d9ed24322c2f6181477f6ac1f17ff41d48",
+    "isolated_profile": true,
+    "previous_dsh_session_preserved": true,
+    "previous_dsh_context_recalled": true,
+    "guidance_negotiated_on_reconnect": true,
+    "old_observation_delay_seconds": 2.23,
+    "notes": "An early connect was rejected while the source was NOT_PROBED. The follow-up change waits briefly for initial discovery before the first launch request."
+  }
 }

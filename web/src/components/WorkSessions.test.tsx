@@ -693,6 +693,16 @@ describe('work session management', () => {
       { request_id: expect.any(String), expected_revision: 2, control_consent: true }]);
   });
 
+  it('explains a pending source check without sending a second connection request', async () => {
+    const { props, get, post } = fixture(); const original = get.getMockImplementation()!;
+    get.mockImplementation(async path => path.endsWith('/sessions/a') ? { ...session('a'), state: 'DISCONNECTED', status: 'DISCONNECTED' } : original(path));
+    post.mockRejectedValueOnce(new ApiActionError(409, 'DISCOVERY_SOURCE_NOT_CURRENT'));
+    render(<WorkSessions {...props} />); await openSession();
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect session' }));
+    expect(await screen.findByText(/Refresh discovery and check its connection/)).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it('reconciles an uncertain execution without allowing blind input or cancellation', async () => {
     const { props, post } = fixture(execution('UNCERTAIN'));
     render(<WorkSessions {...props} />); await openSession();
