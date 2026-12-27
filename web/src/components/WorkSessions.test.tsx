@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {ApiActionError, ApiRequestError, type ApiClient} from '../api/client';
 import type { ExecutionRun, WorkSession } from '../api/execution';
 import type { WorkTeam } from '../api/team';
+import { I18nProvider } from '../i18n/I18nProvider';
 import WorkSessions, { createWorkSessionMemory } from './WorkSessions';
 import WorkPage from '../pages/WorkPage';
 
@@ -79,6 +80,138 @@ function promotionFixture() {
 
 async function openSession(id = 'a') { fireEvent.click(await screen.findByRole('button', { name: new RegExp(`CODEX.*native-${id}`) })); await screen.findByLabelText('Execution input'); }
 afterEach(() => { cleanup(); history.replaceState(null, '', '/'); });
+
+describe('Kimi text review',()=>{
+  const app={id:'kimi',provider:'KIMI_CODE',source_id:'ubuntu',path:'/opt/kimi',status:'AVAILABLE',
+    managed_execution:{state:'CANDIDATE',model:'review-model',base_url:'http://127.0.0.1:8091/v1',profile_id:'d'.repeat(64)}};
+  const review={...session('a'),provider:app.provider,source_id:'ubuntu',store_id:'ASG_KIMI_TEXT_REVIEW',
+    capabilities:{...session('a').capabilities,steer:true,steer_protocol:'KIMI_ACP',scope_enforcement:'NO_TOOLS',write:false}};
+  function catalog(source='ubuntu',connected=true) {
+    const f=fixture(), original=f.get.getMockImplementation()!;
+    const entry={...app,source_id:source,managed_execution:{...app.managed_execution}};
+    f.get.mockImplementation(async path=>{
+      if(path.endsWith('/discovery/sources'))return {items:[{source_id:source,label:'Ubuntu',kind:'WSL',protection:{connected}}]};
+      if(path.includes('/discovery/applications'))return {items:[entry],has_more:false};
+      if(path==='/api/v1/protection/scopes')return {items:[{id:'scope',source_id:source,root:'/review',status:'PROTECTED',enabled:true}]};
+      return original(path);
+    });
+    return {...f,entry};
+  }
+
+  it.each(['en-US','zh-CN'])('confirms the Kimi model and endpoint before creating a new read-only session (%s)',async locale=>{
+    const zh=locale==='zh-CN';
+    const {props,get,post}=catalog(zh?'local':'ubuntu');
+    render(<I18nProvider systemLanguage={locale}><WorkSessions {...props} setup={{}}/></I18nProvider>);
+    await screen.findByRole('option',{name:zh?/Kimi Code.*文本复核/:/Kimi Code.*Text review/});
+    fireEvent.change(screen.getByLabelText(zh?'应用':'Application'),{target:{value:app.id}});
+    expect(await screen.findByText(app.managed_execution.model)).toBeTruthy();
+    expect(screen.getByText(app.managed_execution.base_url)).toBeTruthy();
+    expect(screen.getByText(zh?/仅支持单独派工/:/Direct assignments only/)).toBeTruthy();
+    expect(screen.queryByLabelText(zh?'会话库':'Session store')).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByLabelText(zh?'首次派工时再启动':'Start on first dispatch')).toBeNull();
+    const readOnly=screen.getByLabelText(zh?'只读':'Read only') as HTMLInputElement;
+    expect(readOnly.disabled && readOnly.checked).toBe(true);
+    fireEvent.change(screen.getByLabelText(zh?'保护目录':'Protected directory'),{target:{value:'scope'}});
+    const create=screen.getByRole('button',{name:zh?'创建':'Create'}) as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText(zh?'允许 ASG 管理此会话':'Allow ASG to manage this session'));
+    fireEvent.click(create);
+    await waitFor(()=>expect(post).toHaveBeenCalledOnce());
+    expect(post.mock.calls[0]).toEqual(['/api/v1/works/work-a/sessions',{
+      application_id:app.id,store_id:'ASG_KIMI_TEXT_REVIEW',mode:'NEW',scope_id:'scope',task_id:null,
+      kimi_profile_id:app.managed_execution.profile_id,
+      binding_id:null,read_only:true,control_consent:true,request_id:expect.any(String),expected_revision:5,
+    }]);
+    expect(get.mock.calls.some(([path])=>path.includes('/session-stores') || path.includes('/desktop-capabilities'))).toBe(false);
+  });
+
+  it('clears approval if a refresh changes the model or service and hides unsafe endpoint text',async()=>{
+    const {props,entry,post}=catalog();
+    render(<WorkSessions {...props} setup={{applicationId:'kimi',scopeId:'scope'}}/>);
+    await screen.findByText('review-model');
+    const consent=screen.getByLabelText('Allow ASG to manage this session') as HTMLInputElement;
+    fireEvent.click(consent);
+    expect(consent.checked).toBe(true);
+    entry.managed_execution={...entry.managed_execution,model:'changed-model',base_url:'https://api.moonshot.cn/v1'};
+    fireEvent.click(screen.getByRole('button',{name:'Reload sessions'}));
+    await screen.findByText('changed-model');
+    expect(screen.getByText('https://api.moonshot.cn/v1')).toBeTruthy();
+    await waitFor(()=>expect(consent.checked).toBe(false));
+    entry.managed_execution={...entry.managed_execution,base_url:'https://example.test/v1?token=mock-password'};
+    fireEvent.click(screen.getByRole('button',{name:'Reload sessions'}));
+    await screen.findByText(/Could not verify the model or endpoint/);
+    fireEvent.click(consent);
+    expect((screen.getByRole('button',{name:'Create'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText(/mock-password/)).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each([{forTeam:true},{forPlan:true}])('excludes Kimi from the automatic setup picker (%o)',async setup=>{
+    const {props,post}=catalog();
+    render(<WorkSessions {...props} setup={{...setup,applicationId:app.id,scopeId:'scope'}}/>);
+    await screen.findByText(/Kimi is available for direct text review/);
+    expect(screen.queryByRole('option',{name:/Kimi Code/})).toBeNull();
+    expect(screen.queryByText('review-model')).toBeNull();
+    expect((screen.getByRole('button',{name:'Create'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('requires a connected WSL source even when a previously verified program is cached',async()=>{
+    const {props,post}=catalog('ubuntu',false);
+    render(<WorkSessions {...props} setup={{}}/>);
+    await screen.findByText(/Connect this WSL environment/);
+    expect(screen.queryByRole('option',{name:/Kimi Code/})).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it.each(['en-US','zh-CN'])('explains Linux profile setup without a credential form (%s)',async locale=>{
+    const {props,entry,post}=catalog('local');
+    Object.assign(entry.managed_execution,{state:'OBSERVATION_ONLY',reason_code:'KIMI_REVIEW_CONFIG_REQUIRED'});
+    render(<I18nProvider systemLanguage={locale}><WorkSessions {...props} setup={{}}/></I18nProvider>);
+    const tip=await screen.findByText(/ASG_KIMI_REVIEW_CONFIG/);
+    expect(tip.textContent).toContain('2.11.1');
+    expect(tip.textContent).toContain(locale==='zh-CN'?'指定':'configuration file');
+    expect(tip.textContent).not.toMatch(/key|password|密钥|令牌/i);
+    expect(screen.queryByRole('option',{name:/Kimi Code/})).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('opens guidance only for a confirmed Kimi prompt, without sending the next draft',async()=>{
+    const {props,get,post}=fixture(execution('RUNNING'));
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.endsWith('/sessions/a'))return review;
+      if(path.endsWith('/runs/run-a'))return {...execution('RUNNING'),revision:9,steer_ready:true,dispatch_state:'ACCEPTED'};
+      return original(path);
+    });
+    render(<WorkSessions {...props} target={{sessionId:'a',runId:'run-a'}}/>);
+    const field=await screen.findByLabelText('Execution input') as HTMLTextAreaElement;
+    fireEvent.change(field,{target:{value:'Separate next turn'}});
+    fireEvent.click(await screen.findByRole('button',{name:'Go to guidance'}));
+    const guide=await screen.findByLabelText('Additional instructions') as HTMLTextAreaElement;
+    expect(guide.disabled).toBe(false);
+    expect(guide.value).toBe('');
+    expect(field.value).toBe('Separate next turn');
+    expect(screen.queryByRole('button',{name:'Queue next instruction'})).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('keeps Kimi history readable but cannot resume or wake a disconnected session',async()=>{
+    const {props,get,post}=fixture(execution());
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>path.endsWith('/sessions/a') ?
+      {...review,status:'DISCONNECTED',dispatch_readiness:{state:'CAN_START',source_kind:'WSL'}} : original(path));
+    render(<WorkSessions {...props} target={{sessionId:'a',runId:'run-a'}}/>);
+    expect(await screen.findByText(/Create a new session to continue/)).toBeTruthy();
+    expect(await screen.findByLabelText('Execution detail')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'Connect session'})).toBeNull();
+    expect(screen.queryByText('Start WSL on dispatch')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Execution input'),{target:{value:'Never delivered'}});
+    expect((screen.getByRole('button',{name:'Start execution'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  });
+});
 
 describe('optional local desktop grants',()=>{
   async function setup(fail=false) {
@@ -507,6 +640,26 @@ describe('work session management', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('opens guidance for the current DSH turn without sending or moving the next draft',async()=>{
+    const {props,get,post}=fixture({...execution('RUNNING'),revision:9});
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.endsWith('/sessions/a'))return {...session('a'),provider:'DEEPSEEK_HARNESS',
+        capabilities:{...session('a').capabilities,steer:true,steer_protocol:'DSH_NEXT_STEP',scope_enforcement:'NO_TOOLS'}};
+      if(path.endsWith('/runs/run-a'))return {...execution('RUNNING'),revision:9,native_turn_id:'dsh:1',dispatch_state:'ACCEPTED'};
+      return original(path);
+    });
+    render(<WorkSessions {...props} target={{sessionId:'a',runId:'run-a'}}/>);
+    const next=await screen.findByLabelText('Execution input') as HTMLTextAreaElement;
+    fireEvent.change(next,{target:{value:'Later assignment'}});
+    fireEvent.click(await screen.findByRole('button',{name:'Go to guidance'}));
+    const guide=await screen.findByLabelText('Additional instructions') as HTMLTextAreaElement;
+    await waitFor(()=>expect(document.activeElement).toBe(guide));
+    expect(guide.value).toBe('');
+    expect(next.value).toBe('Later assignment');
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('does not reopen an old attention target after switching sessions and returning from reading', async () => {
     const { props } = fixture(execution()); const target = { sessionId: 'a', runId: 'run-a' };
     const view = render(<WorkSessions {...props} target={target} />);
@@ -538,6 +691,16 @@ describe('work session management', () => {
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(post.mock.calls[0]).toEqual(['/api/v1/works/work-a/sessions/a/connect',
       { request_id: expect.any(String), expected_revision: 2, control_consent: true }]);
+  });
+
+  it('explains a pending source check without sending a second connection request', async () => {
+    const { props, get, post } = fixture(); const original = get.getMockImplementation()!;
+    get.mockImplementation(async path => path.endsWith('/sessions/a') ? { ...session('a'), state: 'DISCONNECTED', status: 'DISCONNECTED' } : original(path));
+    post.mockRejectedValueOnce(new ApiActionError(409, 'DISCOVERY_SOURCE_NOT_CURRENT'));
+    render(<WorkSessions {...props} />); await openSession();
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect session' }));
+    expect(await screen.findByText(/Refresh discovery and check its connection/)).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('reconciles an uncertain execution without allowing blind input or cancellation', async () => {

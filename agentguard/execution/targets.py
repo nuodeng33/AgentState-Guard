@@ -8,7 +8,7 @@ from pathlib import Path
 
 from agentguard.work.service import WorkError
 
-from . import dsh
+from . import dsh, kimi
 from .providers import CodexProvider, DshTextProvider, ProviderClient, _path_key
 from .service import digest
 
@@ -52,6 +52,11 @@ def _registered(service, session, identity):
             or identity["store_path"] != dsh.STORE
         ):
             raise WorkError("DSH_TEXT_REVIEW_ONLY", 422)
+        return
+    if provider == kimi.PROVIDER and session["store_id"] == kimi.STORE:
+        if (identity["store_path"] != kimi.STORE or not session["read_only"]
+                or identity["binding"]["kind"] not in ("NATIVE", "WSL")):
+            raise WorkError("KIMI_TEXT_REVIEW_ONLY", 422)
         return
     if provider not in {"CODEX", "KIMI_CODE"}:
         raise WorkError("EXECUTION_PROVIDER_UNSUPPORTED", 422)
@@ -98,6 +103,10 @@ def native_target(service, session, *, connecting=False):
             or recorded.get("work_id") != session["work_id"]
         ):
             raise WorkError("EXECUTION_PROVIDER_SESSION_ID_MISMATCH")
+    if session["provider"] == kimi.PROVIDER and (
+        session["store_id"] != kimi.STORE or session["mode"] != "NEW"
+    ):
+        raise WorkError("KIMI_REVIEW_NO_RESUME", 422)
     if session["provider"] == dsh.PROVIDER and (
         session["mode"] == "FORK" or (session["mode"] == "CONTINUE" and not prior)
     ):
@@ -199,6 +208,15 @@ def verify_client(provider, session, thread_id, *, service=None, dispatch_run=No
     if provider.provider != session["provider"]:
         raise WorkError("EXECUTION_PROVIDER_UNSUPPORTED", 422)
     identity = json.loads(session["identity_json"])
+    if isinstance(provider, kimi.KimiReviewProvider):
+        if (session["store_id"] != kimi.STORE or not session["read_only"]
+                or provider.rpc.workspace != identity["binding"]["root"]
+                or provider.rpc.review_id != identity["store"]):
+            raise WorkError("KIMI_TEXT_PROFILE_UNVERIFIED", 422)
+        if dispatch_run and (thread_id != session["native_session_id"]
+                             or provider._session(thread_id) != {"cwd": "/work", "read_only": True}):
+            raise WorkError("EXECUTION_PROVIDER_SESSION_ID_MISMATCH")
+        return
     if session["source_id"] == "local" and os.name == "nt":
         import psutil
 

@@ -161,6 +161,7 @@ export default function WorkPendingInstructionPanel({ client, workId, sessionId,
     <p>{label('One pending instruction per session. It starts only after the previous execution and file results finish, following server checks.', '每个会话最多一条待执行指令。仅当前次执行与文件结果收尾完成并通过服务器检查后，才会开始。')}</p>
     {error && <p role="alert">{error === 'UNCONFIRMED'
       ? label('Submission is unconfirmed. Check records or retry the same submission.', '提交尚未确认，请核对记录或重试同一提交。')
+      : error === 'STAGE_PLAN_SESSION_RESERVED' ? label('This session is reserved for a stage plan. You can still guide a supported active turn.', '此会话已分配给阶段计划，不能另排下一条。支持引导的运行仍可在本轮补充。')
       : error === 'READ_FAILED' ? label('Pending instruction records are unavailable.', '未能读取待执行记录。')
         : label('Action rejected. Review current records before submitting again.', '操作被拒绝，请核对当前记录后再提交。')} {reason(error)}</p>}
     <button type="button" disabled={disabled || busy} onClick={() => void refresh()}>{label('Refresh next instruction', '刷新下一条指令')}</button>

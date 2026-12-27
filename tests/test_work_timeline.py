@@ -52,6 +52,31 @@ def evidence(case, link):
         )["items"][0]
 
 
+def test_lead_partial_responses_are_navigable_drafts_not_dispatches_or_reviews(team):
+    lead, writer = [member(team, k) for k in ("lead", "writer")]
+    authorize(team, [lead, writer])
+    for role in ("PLAN", "REVIEW"):
+        run = step(team, role)
+        with team.runtime.service() as svc, svc.db.transaction() as conn:
+            seq = svc.append(
+                conn, run["run_id"], "TEXT", {"item_id": "old", "text": "Draft."}
+            )
+            svc.append(
+                conn,
+                run["run_id"],
+                "STATUS",
+                {"kind": "message.phase", "item_id": "old", "phase": "partial_answer"},
+            )
+        draft = by_kind(team, "PROGRESS")[0]
+        assert draft["draft_role"] == role and draft["origin"]["event_seq"] == seq
+        assert evidence(team, draft["origin"])["payload"]["text"] == "Draft."
+        assert not by_kind(team, "REVIEW")
+        if role == "PLAN":
+            assert not by_kind(team, "ASSIGNMENT")
+            respond(team, run, {"assignments": [assignment("A2", "write")]})
+            respond(team, step(team, "EXECUTE", session=writer), "Complete.")
+
+
 def test_team_links_only_the_actual_recipient_and_its_receipt(team):
     assert timeline(team)["items"] == []
     lead, writer, editor, spare = [

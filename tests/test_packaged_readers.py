@@ -57,7 +57,9 @@ def test_exact_raw_checkout_bytes_are_verified_without_pyinstaller(tmp_path, mon
     monkeypatch.setattr(builtins, "__import__", guarded)
     result = verify_packaged_readers(executable, root, reader_factory=lambda _: FakeArchive(members))
     assert result["result"] == "PASS"
-    assert len(result["readers"]) == 5
+    paths = {item["path"] for item in result["readers"]}
+    assert paths == set(REQUIRED_READERS)
+    assert {"agentguard/execution/dsh_steer.mjs", "agentguard/execution/kimi_sandbox.py"} <= paths
     for item in result["readers"]:
         assert item["sha256"] == hashlib.sha256(members[item["path"]]).hexdigest()
         assert item["size_bytes"] == len(members[item["path"]])
@@ -156,7 +158,10 @@ def test_local_build_verifier_failure_stops_before_copy_or_bundle(tmp_path, rela
         source = root / name
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(f"# actual audited fixture reader {index}\n".encode())
-    (root / "expected-readers.json").write_text(json.dumps(list(REQUIRED_READERS)), encoding="utf-8")
+    # Python helpers need explicit --add-data to retain their source files.
+    # The .mjs transport is package data collected by --collect-data agentguard.
+    explicit = [name for name in REQUIRED_READERS if name.endswith(".py") or name in build_script]
+    (root / "expected-readers.json").write_text(json.dumps(explicit), encoding="utf-8")
     provenance = root / "agentguard/core/_build_provenance.py"
     provenance.parent.mkdir(parents=True)
     original = b"# original\r\nPRODUCT_SHA = None\r\n"
@@ -188,6 +193,7 @@ if tool=='git' and args[0]=='rev-parse': print('a'*40)
 elif tool=='rustc': print('host: x86_64-pc-windows-msvc')
 elif stage=='PyInstaller':
  required=json.loads((root/'expected-readers.json').read_text(encoding='utf-8'))
+ if '--collect-data' not in args or args[args.index('--collect-data')+1]!='agentguard': invalid('MISSING_PACKAGE_DATA')
  values=[args[index+1] for index,value in enumerate(args) if value=='--add-data' and index+1<len(args)]
  if args.count('--add-data')!=len(required) or len(values)!=len(required): invalid('ADD_DATA_COUNT')
  spec=Path(args[args.index('--specpath')+1])
@@ -236,8 +242,8 @@ elif stage=='PyInstaller':
         assert "add-data-invalid" not in calls
         assert calls[-1] == "verify-readers"
         assert reader_arguments["result"] == "PASS"
-        assert len(reader_arguments["readers"]) == len(REQUIRED_READERS)
-        expected = {(root / name).resolve(): name.rsplit("/", 1)[0] for name in REQUIRED_READERS}
+        assert len(reader_arguments["readers"]) == len(explicit)
+        expected = {(root / name).resolve(): name.rsplit("/", 1)[0] for name in explicit}
         assert {Path(item["source"]).resolve(): item["target"] for item in reader_arguments["readers"]} == expected
     assert "tauri" not in calls
     assert binary.read_bytes() == b"previous verified binary"

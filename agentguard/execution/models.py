@@ -28,6 +28,7 @@ class CodexArchive(Command):
 
 class CreateSession(Command):
     expected_revision: int = Field(strict=True, ge=1)
+    kimi_profile_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
     application_id: str = Field(min_length=1, max_length=96)
     store_id: str = Field(min_length=1, max_length=96)
     scope_id: str = Field(min_length=1, max_length=96)

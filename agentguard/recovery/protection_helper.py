@@ -31,10 +31,12 @@ EXCLUDED_DIRS = frozenset({'.agentguard', '.git', '.gradle', '.hg', '.idea', '.s
                            '__pycache__', 'build', 'dist', 'node_modules', 'target', 'venv'})
 EXCLUDED_SUFFIXES = frozenset({'.class', '.dll', '.dylib', '.exe', '.o', '.obj', '.pyc', '.pyo', '.so'})
 SENSITIVE_NAMES = frozenset({'.env', '.envrc', '.npmrc', '.pypirc', 'credentials', 'credentials.json',
-                              '.credentials.json', '.credentials.yaml', '.credentials.yml',
+                              '.credentials.json', '.credentials.yaml', '.credentials.yml', 'kimi-review.toml',
                               'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_rsa', 'secrets.json'})
 SENSITIVE_SUFFIXES = frozenset({'.key', '.p12', '.pfx', '.pem'})
 SENSITIVE = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    # A review grant may use a custom filename and quoted TOML keys.
+    r'''(?m)^[ \t]*["']?api_key["']?[ \t]*=[ \t]*(?:"[^"\r\n]|'[^'\r\n]|"""|\x27{3})''',
     r'(api[_-]?key|apikey)\s*[=:]\s*[\'\"]?(sk-[a-zA-Z0-9]{10,})',
     r'(api[_-]?key|apikey)\s*[=:]\s*[\'\"]?([a-zA-Z0-9_-]{20,})',
     r'(token|secret|password|passwd)\s*[=:]\s*[\'\"]?([a-zA-Z0-9_\-.]{8,})',

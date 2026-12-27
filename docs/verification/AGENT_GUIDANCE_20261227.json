@@ -1,0 +1,110 @@
+{
+  "date": "2026-12-27",
+  "scope": "Development acceptance on Windows with isolated work records, production frontend in headless Chrome and Ubuntu on WSL. Timings are individual observations, not service guarantees.",
+  "dsh": {
+    "client": "DeepSeek Harness 0.2.2-rc.3 for Windows",
+    "model": "deepseek-v4-flash",
+    "fixture": "Real model. Replace the announced time and return a new marker supplied only via guidance.",
+    "button_click_to_receipt_ms": 246,
+    "one_run": true,
+    "one_prompt": true,
+    "native_claims": 1,
+    "cancels": 0,
+    "marker_and_time_in_final": true,
+    "prior_draft_excluded": true,
+    "tool_calls": 0,
+    "lost_browser_response": {
+      "accepted_by_core": true,
+      "post_count": 1,
+      "receipt_recovered_from_journal": true,
+      "native_claims": 1,
+      "button_click_to_receipt_ms": 177
+    },
+    "repeated_on_connected_session": {
+      "original_turns": 2,
+      "claims": 2,
+      "correct_results": 2,
+      "stale_target_rejected": true,
+      "wrong_member_rejected": true,
+      "request_replay_idempotent": true,
+      "unselected_member_asleep": true
+    },
+    "same_turn_corrections": {
+      "accepted": 2,
+      "claims_in_send_order": 2,
+      "dispatches": 1,
+      "both_independent_references_preserved": true,
+      "final_time": "11:50",
+      "prior_times_absent": true
+    }
+  },
+  "team": {
+    "lead": "Windows DSH",
+    "workers": [
+      "Codex with a private Notepad",
+      "Codex with a private offline browser"
+    ],
+    "guided_lead_phases": [
+      "PLAN",
+      "REVIEW"
+    ],
+    "runs": 4,
+    "starts_per_run": 1,
+    "cancels": 0,
+    "native_claims": 2,
+    "planning_update_only_in_target_worker": true,
+    "review_update_in_delivery": true,
+    "unselected_member_asleep": true,
+    "foreground_samples": 424,
+    "foreground_hits": 0,
+    "clipboard_unchanged": true,
+    "overlap_samples": 139,
+    "timeline_rows": 17,
+    "drafts_linked_to_correct_source_events": 2
+  },
+  "kimi": {
+    "client": "@moonshot-ai/kimi-code 2.11.1",
+    "node": "node-linux-x64 24.22.3",
+    "runtime": "WSL Ubuntu, bubblewrap, seccomp and Landlock",
+    "endpoint": "local llama.cpp b13729 with Qwen2.5-0.5B-Instruct Q4_K_M on CPU",
+    "cloud_account_tested": false,
+    "fixture": "Replace a market bulletin in progress with a randomly assigned review code. Exact-match verification, Chinese UI.",
+    "one_asg_run": true,
+    "one_acp_prompt": true,
+    "acp_cancels": 0,
+    "model_requests": 2,
+    "marker_present_in_model_inputs": [
+      false,
+      true
+    ],
+    "marker_present_in_model_outputs": [
+      false,
+      true
+    ],
+    "tool_calls": 0,
+    "project_files_unchanged": true,
+    "button_click_to_receipt_ms": 1395,
+    "additional_checks": [
+      "English and Chinese API delivery with a local model",
+      "UI registration, read-only lock and stale-profile rejection with ephemeral test data",
+      "Refused forced tool use with a synthetic model endpoint",
+      "Ambiguous and mismatched receipts block final output and further dispatch in protocol tests"
+    ],
+    "observations": "The small model ignored guidance in two trials with the stock coding prompt. The isolated review prompt passed the same API tasks. A very short reply also finished before a browser send in another trial. No extra run was created."
+  },
+  "limits": [
+    "The receipt describes transport. Check actual output separately.",
+    "Kimi can stop the current generation and regenerate under the original prompt. No Moonshot billing credentials were used.",
+    "No Claude Code, Gemini CLI or arbitrary ACP steering is claimed."
+  ],
+  "windows_upgrade": {
+    "from_commit": "0e7cb855af090d913a0165955d7bb3baa81c1a8d",
+    "to_commit": "b99058d9ed24322c2f6181477f6ac1f17ff41d48",
+    "isolated_profile": true,
+    "previous_dsh_session_preserved": true,
+    "previous_dsh_context_recalled": true,
+    "guidance_negotiated_on_reconnect": true,
+    "old_observation_delay_seconds": 2.23,
+    "notes": "An early connect was rejected while the source was NOT_PROBED. The follow-up change waits briefly for initial discovery before the first launch request."
+  }
+}

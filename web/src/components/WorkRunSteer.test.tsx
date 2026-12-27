@@ -34,7 +34,52 @@ function fixture(locale='en-US'){
 afterEach(cleanup);
 
 describe('steer the confirmed current turn',()=>{
-  it('accepts only explicit Codex capability and keeps the dispatch baseline separate from file results',()=>{
+  const kimi={id:session.id,work_id:'work',provider:'KIMI_CODE',source_id:'ubuntu',state:'READY',
+    store_id:'ASG_KIMI_TEXT_REVIEW',read_only:true,native_session_id:'reviewer',
+    capabilities:{steer:true,steer_protocol:'KIMI_ACP',scope_enforcement:'NO_TOOLS',send:true,write:false}};
+  const prompt={id:run.id,session_id:session.id,state:'RUNNING',revision:7,dispatch_state:'ACCEPTED',steer_ready:true};
+
+  it('requires a verified Kimi profile and an explicit live prompt signal, even if an ID is supplied',()=>{
+    for(const changed of [{read_only:false},{state:'DISCONNECTED'},{store_id:'other'},
+      ...[{steer_protocol:'DSH_NEXT_STEP'},{steer:'true'},{write:true},{scope_enforcement:'UNKNOWN'}]
+        .map(fields=>({capabilities:{...kimi.capabilities,...fields}}))]){
+      expect(normalizeSession({...kimi,...changed}).capabilities.steer).toBe(false);
+    }
+    for(const changed of [{steer_ready:false},{steer_ready:'true'},{steer_ready:undefined,native_turn_id:'borrowed'},
+      {dispatch_state:'SENDING'},{state:'WAITING_INPUT'},{state:'COMPLETED'}]){
+      expect(normalizeRun({...prompt,...changed},kimi.provider).steer_ready).toBe(false);
+    }
+    expect(normalizeRun(prompt,'CODEX').steer_ready).toBe(false);
+    expect(normalizeRun(prompt,'DEEPSEEK_HARNESS').steer_ready).toBe(false);
+  });
+
+  it.each(['en-US','zh-CN'])('sends one explicit Kimi guidance request without a native turn ID (%s)',async locale=>{
+    const {post,show}=fixture(locale);
+    const zh=locale==='zh-CN';
+    const reviewer=normalizeSession(kimi);
+    const update=(ready:boolean)=>show({session:reviewer,run:normalizeRun({...prompt,steer_ready:ready},kimi.provider)});
+    update(false);
+    click(zh?'引导当前任务':'Guide current task');
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true);
+    update(true);
+    expect(screen.getByText(zh?/可能重新生成当前答复/:/may regenerate the current reply/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox'),{target:{value:'Check the opening time.'}});
+    click(zh?'发送引导':'Send guidance');
+    await screen.findByText(zh?/Kimi 已接收补充要求/:/Kimi accepted your guidance/);
+    expect(post.mock.calls).toEqual([[endpoint,{request_id:expect.any(String),expected_revision:7,input:'Check the opening time.'}]]);
+  });
+
+  it('never redirects an unconfirmed Kimi command to a new prompt or the next-instruction slot',async()=>{
+    const {post,show}=fixture();
+    show({session:normalizeSession(kimi),run:normalizeRun(prompt,kimi.provider)});
+    post.mockRejectedValueOnce(new ApiActionError(503));
+    open();edit('Review only this draft.');send();
+    await screen.findByText(/Delivery is unconfirmed/);
+    expect(screen.queryByRole('button',{name:'Send guidance'})).toBeNull();
+    expect(post.mock.calls.map(([path])=>path)).toEqual([endpoint]);
+  });
+
+  it('requires a provider-specific capability and keeps the dispatch baseline separate from file results',()=>{
     expect(session.capabilities.steer).toBe(true);
     expect(run.steer_ready).toBe(true);
     expect(run.baseline_id).toBe('snapshot-before');
@@ -44,6 +89,30 @@ describe('steer the confirmed current turn',()=>{
       expect(normalizeSession({id:'s',provider:'CODEX',capabilities:{steer:value}}).capabilities.steer).toBe(false);
     }
     expect(normalizeSession({id:'s',provider:'DEEPSEEK_HARNESS',capabilities:{steer:true}}).capabilities.steer).toBe(false);
+  });
+
+  it('distinguishes DSH inbox acceptance from the next step picking up guidance',async()=>{
+    const {post,show}=fixture();
+    const raw={id:session.id,work_id:'work',native_session_id:'dsh-agent',source_id:'local',
+      provider:'DEEPSEEK_HARNESS',state:'READY',read_only:true,
+      capabilities:{steer:true,steer_protocol:'DSH_NEXT_STEP',send:true,scope_enforcement:'NO_TOOLS',write:false}};
+    for(const mismatch of [{source_id:'remote'},{read_only:false},
+      {capabilities:{...raw.capabilities,scope_enforcement:'UNAVAILABLE'}},
+      {capabilities:{...raw.capabilities,steer_protocol:'unknown'}},
+      {capabilities:{...raw.capabilities,write:true}}]){
+      expect(normalizeSession({...raw,...mismatch}).capabilities.steer).toBe(false);
+    }
+    const reviewer=normalizeSession(raw);
+    show({session:reviewer});open();
+    expect(screen.getByText(/DSH finishes its current step/)).toBeTruthy();
+    edit('Change the time to 11:25.');send();
+    await screen.findByText(/DSH received the guidance/);
+    const request_id=post.mock.calls[0][1].request_id;
+    const claim={...event('STATUS',request_id),payload:{kind:'guidance.claimed',request_id}};
+    show({session:reviewer,events:[claim]});
+    expect(screen.getByText('DSH picked up the guidance in this turn.')).toBeTruthy();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0]).toBe(endpoint);
   });
 
   it('sends a distinct explicit command with the run revision, keeps the current turn and clears the confirmed draft',async()=>{
@@ -70,6 +139,20 @@ describe('steer the confirmed current turn',()=>{
     show({session:{...session,capabilities:{...session.capabilities,steer:false}}});
     expect(screen.getByText('此成员不支持中途引导。')).toBeTruthy();
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('retains the receipt when the answer finishes before the POST resolves',async()=>{
+    const {show,post}=fixture();
+    let finish!:()=>void;
+    post.mockImplementationOnce((_path,body)=>new Promise(resolve=>{
+      finish=()=>resolve(accepted(body.request_id));
+    }));
+    open();edit();send();
+    show({run:{...run,status:'COMPLETED'}});
+    await act(async()=>finish());
+    expect(await screen.findByText(/Guidance received for this turn/)).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('does not act while disabled, mismatched, unconfirmed, waiting for input or finished',()=>{

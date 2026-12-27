@@ -635,6 +635,16 @@ class DomainRegistry:
         return source, {'root': binding['root'], 'identity': binding['identity']['root']}
 
     @_locked
+    def kimi_source(self, source_id: str, binding: dict | None = None) -> dict:
+        """Only a previously connected source may run the isolated Kimi client."""
+        source = self._bound(binding)[0] if binding else self._source(source_id)
+        if (source['source_id'] != source_id or source['kind'] not in {'NATIVE', 'WSL'}
+                or not source.get('connected') or not source.get('running')
+                or source['kind'] == 'WSL' and not source.get('disk_identity')):
+            raise DomainError('KIMI_REVIEW_SANDBOX_UNAVAILABLE')
+        return {key: source[key] for key in ('kind', 'label', 'connected')}
+
+    @_locked
     def execution_location(self, binding: dict) -> dict:
         source, payload = self._bound(binding)
         if source['kind'] not in {'NATIVE', 'WSL'}:

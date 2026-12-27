@@ -128,7 +128,7 @@ export interface DiscoverySources {
 }
 
 export interface DiscoveryApplication {
-  managed_execution?: { state: string; reason_code?: string | null };
+  managed_execution?: { state: string; reason_code?: string | null; model?: string; base_url?: string; profile_id?: string };
   id: string;
   source_id: string;
   path: string;

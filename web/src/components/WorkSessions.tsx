@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiActionError, ApiRequestError, SessionUnavailableError, type ApiClient } from '../api/client';
 import {
-  canDispatch, dispatchEndpoint, executionBase, normalizeRun, normalizeSession, readRunEvents, runIsActive,
+  canDispatch, dispatchEndpoint, executionBase, KIMI_TEXT_STORE, normalizeRun, normalizeSession, readRunEvents, runIsActive,
   type ChangeReference, type ExecutionPage, type ExecutionRun, type ProtectionScope,
   type RunEvent, type WorkSession,
 } from '../api/execution';
@@ -16,7 +16,7 @@ import WorkPendingInstructionPanel, { pendingContextKey, type PendingInstruction
 import SessionNicknameEditor from './SessionNicknameEditor';
 import WorkSharedContext from './WorkSharedContext';
 import DispatchWakeStatus, { dispatchFailure, wakeLabel, type WakeKind } from './DispatchWakeStatus';
-import WorkJoinCatalog, {applicationName, canRequestManagedSession, DSH_TEXT_STORE} from './WorkJoinCatalog';
+import WorkJoinCatalog, {applicationName, canRequestManagedSession, DSH_TEXT_STORE, hasKimiProfile, KimiReviewInfo} from './WorkJoinCatalog';
 import type {ConnectionSource} from '../pages/EnvironmentSourceControls';
 import WorkRunContext, { type RunContextChoice } from './WorkRunContext';
 import type { ExecutionTarget } from './WorkExecutionStatus';
@@ -42,7 +42,7 @@ export type WorkSessionMemory = {
 };
 export const createWorkSessionMemory = (): WorkSessionMemory => ({ drafts: new Map(), commands: new Map(), contexts: new Map(), requirements: new Map(), pendingInstructions: new Map(), steering:new Map() });
 
-export type SessionSetup = { taskId?: string; applicationId?: string; scopeId?: string; storeId?: string; forTeam?: boolean };
+export type SessionSetup = { taskId?: string; applicationId?: string; scopeId?: string; storeId?: string; forTeam?: boolean; forPlan?: boolean };
 
 type Props = {
   client: ApiClient; workId: string; revision: number; requirementVersion: number;
@@ -69,6 +69,8 @@ const emptyCreate: CreateDraft = { application_id: '', store_id: '', scope_id: '
 type Question = { id: string; header: string; question: string; secret: boolean;
   options: { label: string; description: string }[] };
 const displayCode = (value: unknown) => typeof value === 'string' && /^[A-Z0-9_]{1,64}$/.test(value) ? value : '';
+const sessionReason = (code:string,zh:boolean) => code.startsWith('KIMI_') ? dispatchFailure(displayCode(code),zh) :
+  desktopFailure(code,zh) || displayCode(code);
 const eventText = (event: { payload: Record<string, unknown> }) =>
   typeof event.payload.text === 'string' ? event.payload.text :
     typeof event.payload.question === 'string' ? event.payload.question :
@@ -267,7 +269,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           client.get<unknown>(`${executionBase(workId)}/sessions/${encodeURIComponent(selected)}`),
           client.get<ExecutionPage<unknown>>(`${executionBase(workId)}/sessions/${encodeURIComponent(selected)}/runs?limit=50&offset=0`),
         ]);
-        const next = normalizeSession(detail), executions = page.items.map(normalizeRun);
+        const next = normalizeSession(detail), executions = page.items.map(value=>normalizeRun(value,next.provider));
         if (next.id !== selected || (next.work_id && next.work_id !== workId) || executions.some(item => item.session_id !== selected)) {
           throw new ApiRequestError('Invalid execution record');
         }
@@ -328,7 +330,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       try {
         do {
           detailQueued = false;
-          const detail = normalizeRun(await readDetail());
+          const detail = normalizeRun(await readDetail(),session.provider);
           if (controller.signal.aborted || !live.current) return;
           if (detail.id !== runId || detail.session_id !== selected) throw new ApiRequestError('Invalid execution record');
           setRun(detail); setRuns(old => old.map(item => item.id === detail.id ? detail : item));
@@ -339,7 +341,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     };
     const monitor = async () => {
       try {
-        const detail = normalizeRun(await readDetail());
+        const detail = normalizeRun(await readDetail(),session.provider);
         if (controller.signal.aborted || !live.current) return;
         if (detail.id !== runId || detail.session_id !== selected) throw new ApiRequestError('Invalid execution record');
         setRun(detail); setRuns(old => old.map(item => item.id === detail.id ? detail : item));
@@ -391,18 +393,25 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     detailRefresh.current=refreshDetail;
     void monitor();
     return () => { detailRefresh.current=null; controller.abort(); if (timer) clearTimeout(timer); };
-  }, [client, workId, selected, runId, session?.id, session?.capabilities.stream, visible, refresh]);
+  }, [client, workId, selected, runId, session?.id, session?.provider, session?.capabilities.stream, visible, refresh]);
   useEffect(() => {
     changesSequence.current++; setObservedChanges([]); setChangesBusy(false); setChangesError(''); setChangesLoaded(false);setFileFacts(null);
   }, [runId, run?.file_result?.baseline_id, run?.file_result?.version_id]);
 
-  const application = applications.find(item => item.id === creation.application_id);
-  const textReview = application?.provider === 'DEEPSEEK_HARNESS';
+  const automatic=Boolean(setup?.forTeam || setup?.forPlan);
+  const candidates=applications.filter(item=>canRequestManagedSession(item,sources,automatic));
+  const application = candidates.find(item => item.id === creation.application_id);
+  const kimi = application?.provider === 'KIMI_CODE';
+  const textReview = kimi || application?.provider === 'DEEPSEEK_HARNESS';
+  useEffect(()=>{
+    if(kimi)setCreation(old=>old.control_consent ? {...old,control_consent:false}:old);
+  },[kimi,application?.managed_execution?.model,application?.managed_execution?.base_url,application?.managed_execution?.profile_id]);
   const desktopAllowed=application?.provider==='CODEX' && application.source_id==='local' && creation.mode==='NEW';
   const validDesktop=!creation.desktop || (desktopAllowed && desktopReady && !desktopIssue(creation.desktop,creation.read_only,zh));
   const store = stores.find(item => item.id === creation.store_id);
-  const selectedStoreId = textReview ? DSH_TEXT_STORE : store?.id;
-  const validStore = textReview || Boolean(store && store.source_id === application?.source_id && ['AVAILABLE','EMPTY','DEGRADED'].includes(store.status));
+  const selectedStoreId = kimi ? KIMI_TEXT_STORE : textReview ? DSH_TEXT_STORE : store?.id;
+  const validStore = kimi ? hasKimiProfile(application) : textReview ||
+    Boolean(store && store.source_id === application?.source_id && ['AVAILABLE','EMPTY','DEGRADED'].includes(store.status));
   const scope = scopes.find(item => item.id === creation.scope_id);
   useEffect(() => {
     if (!visible || !createOpen) return;
@@ -436,7 +445,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   useEffect(() => {
     setBindings([]); setBindingMore(false);
     catalogOffsets.current.bindings = 0;
-    if (!visible || !createOpen || creation.mode !== 'CONTINUE' || !application || !store) return;
+    if (!visible || !createOpen || creation.mode !== 'CONTINUE' || !application || textReview || !store) return;
     let active = true; setCatalogBusy(true);
     void client.get<DiscoverySessionsPage>(`/api/v1/discovery/sources/${encodeURIComponent(application.source_id)}/sessions?store_id=${encodeURIComponent(store.id)}&limit=50&offset=0`)
       .then(page => { if (active && live.current) { setBindings(page.sessions.filter(item => item.binding_id && (!item.store_id || item.store_id === store.id))); setBindingMore(page.has_more); catalogOffsets.current.bindings = page.next_offset ?? page.sessions.length; } })
@@ -487,13 +496,14 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       if (live.current) await completed(result);
     } catch (err) {
       if (err instanceof ApiActionError && err.reasonCode?.endsWith('REVISION_CONFLICT')) memory.commands.delete(key);
-      if (live.current) setError(err instanceof ApiActionError && err.reasonCode && (path.endsWith('/dispatch') || err.reasonCode.startsWith('DSH_'))
+      if (live.current) setError(err instanceof ApiActionError && err.reasonCode && (path.endsWith('/dispatch') || /^(DSH|KIMI)_/.test(err.reasonCode) ||
+        ['DISCOVERY_SOURCE_NOT_CURRENT','EXECUTION_RUNTIME_UNAVAILABLE'].includes(err.reasonCode))
         ? dispatchFailure(err.reasonCode, zh) : safeError(err));
     } finally { busyRef.current = false; if (live.current) setBusy(false); }
   }
   async function createSession(event: FormEvent) {
     event.preventDefault();
-    if (scopeCommand || !application || !canRequestManagedSession(application,sources) ||
+    if (scopeCommand || !application || textReview && creation.mode!=='NEW' ||
       !validStore || !selectedStoreId || !validDesktop ||
       !scope || scope.source_id !== application.source_id || !scope.enabled || scope.status === 'RETIRED' || !creation.control_consent ||
       (creation.mode === 'CONTINUE' && !bindings.some(item => item.binding_id === creation.binding_id))) return;
@@ -502,7 +512,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       binding_id: creation.mode === 'CONTINUE' ? creation.binding_id : null,
       ...(creation.nickname.trim() ? {nickname:creation.nickname.trim()} : {}),
       ...(creation.desktop ? {desktop:creation.desktop} : {}),
-      ...(creation.mode === 'NEW' && !creation.task_id && creation.defer_start ? {defer_start:true} : {}),
+      ...(kimi ? {kimi_profile_id:application.managed_execution?.profile_id} : {}),
+      ...(!kimi && creation.mode === 'NEW' && !creation.task_id && creation.defer_start ? {defer_start:true} : {}),
       read_only: textReview || creation.read_only, control_consent: true };
     await perform(`${workId}:create`, fields, `${executionBase(workId)}/sessions`, result => {
       if (typeof result.revision === 'number') callbacks.current.onRevision(result.revision);
@@ -576,7 +587,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     const target = selected; setLoading(true);
     try {
       const page = await client.get<ExecutionPage<unknown>>(`${executionBase(workId)}/sessions/${encodeURIComponent(target)}/runs?limit=50&offset=${runs.length}`);
-      const next = page.items.map(normalizeRun);
+      const next = page.items.map(value=>normalizeRun(value,session?.provider));
       if (next.some(item => item.session_id !== target)) throw new ApiRequestError('Invalid execution record');
       if (live.current && selection.current.selected === target) { setRuns(old => [...old, ...next.filter(item => !old.some(previous => previous.id === item.id))]); setRunsMore(page.has_more); }
     } catch (err) { if (live.current && selection.current.selected === target) setError(safeError(err)); }
@@ -585,11 +596,26 @@ export default function WorkSessions({ client, workId, revision, requirementVers
 
   if (!visible) return null;
   const sourceScopes = scopes.filter(item => item.source_id === application?.source_id);
-  const createReady = !scopeCommand && application && canRequestManagedSession(application,sources) && validStore && selectedStoreId && validDesktop &&
+  const sourceLabel = (id:string) => id==='local' ? label('Local','本机') :
+    sources.find(item=>item.source_id===id)?.label || id;
+  const createReady = !scopeCommand && application && (!textReview || creation.mode==='NEW') && validStore && selectedStoreId && validDesktop &&
     scope && scope.source_id === application.source_id && Boolean(scope.enabled) && scope.status !== 'RETIRED' && creation.control_consent &&
     (creation.mode === 'NEW' || bindings.some(item => item.binding_id === creation.binding_id));
   const active = runs.some(item => runIsActive(item.status)) || Boolean(run && runIsActive(run.status));
   const predecessor = run && runIsActive(run.status) ? run : runs.find(item => runIsActive(item.status));
+  const canGuide = session?.capabilities.steer && session.status==='READY' && run?.status==='RUNNING' && run.steer_ready && run.id===runId &&
+    run.session_id===session.id && run.requirement_version===requirementVersion;
+  function focusGuidance() {
+    const toggle=root.current?.querySelector<HTMLButtonElement>('.run-steer-toggle');
+    if (!toggle) return;
+    if (toggle.getAttribute('aria-expanded')==='false') toggle.click();
+    requestAnimationFrame(()=>{
+      if (!toggle.isConnected) return;
+      const field = toggle.closest('.run-steer')?.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)') ?? toggle;
+      field.focus({preventScroll:true});
+      field.scrollIntoView?.({block:'center'});
+    });
+  }
   const queueUncertain = queueBlock.uncertain || Boolean(session && memory.pendingInstructions.has(`${workId}:${session.id}`));
   const archivedThread=session?.status==='ARCHIVED' && session.codex_thread?.owned;
   const stepFor=(id:string)=>team?.steps.find(step=>step.run_id===id && step.session_id===selected);
@@ -620,17 +646,19 @@ export default function WorkSessions({ client, workId, revision, requirementVers
         {createOpen && <form className="work-session-create" onSubmit={createSession}>
           <h3>{setup?.forTeam ? label('Connect a team member', '接入团队成员') : label('Create session', '创建会话')}</h3>
           {catalogError && <p role="alert">{catalogError}</p>}
-          <WorkJoinCatalog client={client} apps={applications} sources={sources} busy={busy || Boolean(scopeCommand)}
+          <WorkJoinCatalog client={client} apps={applications} sources={sources} automatic={automatic} busy={busy || Boolean(scopeCommand)}
             onChanged={()=>setRefresh(value=>value+1)} onObserved={onObserved}/>
           {sourceReadFailed && <small>{label('Source state unavailable. Reload to check environment connections.', '环境状态暂不可用，可刷新后检查连接。')}</small>}
           <h4>{label('Managed connection candidates', '可申请受管的程序')}</h4>
           <label>{label('Application', '应用')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.application_id} onChange={event => setCreation(old => ({ ...emptyCreate, task_id: old.task_id, application_id: event.target.value, nickname:old.nickname, defer_start:old.defer_start }))}>
             <option value="">{label('Select application', '选择应用')}</option>
-            {applications.filter(item=>canRequestManagedSession(item,sources)).map(item => <option key={item.id} value={item.id}>{applicationName(item)} · {item.provider === 'DEEPSEEK_HARNESS' ? label('Text review','文本复核')+' · ' : ''}{item.source_id} · {item.path} · {item.status}</option>)}
+            {candidates.map(item => <option key={item.id} value={item.id}>{applicationName(item)} · {item.provider === 'DEEPSEEK_HARNESS' || item.provider==='KIMI_CODE' ? label('Text review','文本复核')+' · ' : ''}{sourceLabel(item.source_id)} · {item.path}</option>)}
           </select></label>
           {appMore && <button type="button" disabled={catalogBusy} onClick={() => void loadMoreCatalog('applications')}>{label('Load more applications', '加载更多应用')}</button>}
-          {application && <small className="work-session-identity">{application.path}<br />{displayCode(application.reason_code)}</small>}
-          {textReview ? <p className="work-session-identity">{label('ASG text review uses the local DSH account. The agent receives the instruction and attached material. File, terminal and MCP tools are disabled.', 'ASG 文本复核会使用本机 DSH 账户。它可以阅读指令和随附资料，文件、终端与 MCP 工具均已关闭。')}</p> :
+          {application && <small className="work-session-identity">{application.path}
+            {application.reason_code && application.reason_code!=='ENTRY_OBSERVED' && <><br />{displayCode(application.reason_code)}</>}</small>}
+          {kimi ? <KimiReviewInfo app={application}/> :
+          textReview ? <p className="work-session-identity">{label('ASG text review uses the local DSH account. The agent receives the instruction and attached material. File, terminal and MCP tools are disabled.', 'ASG 文本复核会使用本机 DSH 账户。它可以阅读指令和随附资料，文件、终端与 MCP 工具均已关闭。')}</p> :
           <label>{label('Session store', '会话库')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.store_id} onChange={event => setCreation(old => ({ ...old, store_id: event.target.value, binding_id: '' }))}>
             <option value="">{label('Select session store', '选择会话库')}</option>
             {stores.map(item => <option key={item.id} value={item.id}>{item.path} · {item.status}</option>)}
@@ -639,9 +667,9 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           {store && <small>{displayCode(store.reason_code)}</small>}
           <label>{label('Protected directory', '保护目录')}<select required disabled={busy || Boolean(scopeCommand)} value={creation.scope_id} onChange={event => setCreation(old => ({ ...old, scope_id: event.target.value,control_consent:false }))}>
             <option value="">{label('Select protected directory', '选择保护目录')}</option>
-            {sourceScopes.map(item => <option key={item.id} value={item.id}>{item.root} · {item.status}</option>)}
+            {sourceScopes.map(item => <option key={item.id} value={item.id}>{item.root} · {item.status==='PROTECTED' ? label('Protected','已保护') : item.status}</option>)}
           </select></label>
-          {scope && <small>{displayCode(scope.reason_code)}</small>}
+          {scope?.reason_code && scope.reason_code!=='PROTECTION_UNCHANGED' && <small>{displayCode(scope.reason_code)}</small>}
           {(application || scopeCommand) && <ProtectionScopeManager client={client} sourceId={application?.source_id}
             scopes={scopes} selectedScopeId={creation.scope_id} pending={scopeCommand} onPendingChange={changeScopeCommand}
             disabled={busy || catalogBusy} onScopesChanged={(items, selectedId) => {
@@ -670,7 +698,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           {desktopAllowed && <AgentDesktopSetup client={client} workId={workId} readOnly={creation.read_only}
             disabled={busy || !!scopeCommand} onReady={setDesktopReady} value={creation.desktop}
             onChange={desktop=>setCreation(old=>({...old,desktop,control_consent:false}))}/>}
-          {creation.mode === 'NEW' && !creation.task_id && <label className="work-session-check">
+          {!kimi && creation.mode === 'NEW' && !creation.task_id && <label className="work-session-check">
             <input type="checkbox" checked={creation.defer_start} onChange={event => setCreation(old => ({...old,defer_start:event.target.checked,control_consent:false}))}/>
             {label('Start on first dispatch', '首次派工时再启动')}</label>}
           <label className="work-session-check"><input type="checkbox" required checked={creation.control_consent} onChange={event => setCreation(old => ({ ...old, control_consent: event.target.checked }))} />{label('Allow ASG to manage this session', '允许 ASG 管理此会话')}</label>
@@ -691,7 +719,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           {item.dispatch_readiness?.state === 'CAN_START' && item.dispatch_readiness.source_kind &&
             <small>{wakeLabel(item.dispatch_readiness.source_kind, zh)}</small>}
           {item.reason_code && !['CODEX_THREAD_ARCHIVED','CODEX_THREAD_RESTORED'].includes(item.reason_code) &&
-            <small>{desktopFailure(item.reason_code,zh) || displayCode(item.reason_code)}</small>}
+            <small>{sessionReason(item.reason_code,zh)}</small>}
         </button>)}</div>
         {hasMore && <button type="button" disabled={loading} onClick={() => void loadSessions(true)}>{label('Load more sessions', '加载更多会话')}</button>}
         </>}
@@ -701,8 +729,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           {session.connection_state && <span>{displayCode(session.connection_state)}</span>}
           <code>{session.native_session_id || session.id}</code>
           {session.reason_code && !['CODEX_THREAD_ARCHIVED','CODEX_THREAD_RESTORED'].includes(session.reason_code) &&
-            <small>{desktopFailure(session.reason_code,zh) || displayCode(session.reason_code)}</small>}
-          {session.status === 'DISCONNECTED' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${session.id}:connect`, { expected_revision: session.revision, control_consent: true }, `${executionBase(workId)}/sessions/${encodeURIComponent(session.id)}/connect`, () => { setRefresh(value => value + 1); })}>{label('Connect session', '连接会话')}</button>}
+            <small>{sessionReason(session.reason_code,zh)}</small>}
+          {session.status === 'DISCONNECTED' && session.provider!=='KIMI_CODE' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${session.id}:connect`, { expected_revision: session.revision, control_consent: true }, `${executionBase(workId)}/sessions/${encodeURIComponent(session.id)}/connect`, () => { setRefresh(value => value + 1); })}>{label('Connect session', '连接会话')}</button>}
           <button type="button" disabled={busy || active || teamReserved || session.status === 'ARCHIVED'} onClick={() => void perform(`${workId}:${session.id}:archive`, { expected_revision: session.revision }, `${executionBase(workId)}/sessions/${encodeURIComponent(session.id)}/archive`, () => { setSelected(null); setRunId(null); setRefresh(value => value + 1); })}>{session.codex_thread?.owned ? label('Archive in ASG only','仅在 ASG 归档') : label('Archive session', '归档会话')}</button>
         </div>
         <CodexThreadActions client={client} session={session} key={session.id} workId={workId} memory={memory}
@@ -723,7 +751,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             <button type="button" disabled={busy || queueUncertain} onClick={() => { setInputRequirement(requirementVersion); memory.requirements.set(draftKey, requirementVersion); }}>{label('Use current requirement for next execution', '下一次执行采用当前要求')}</button>
           </div>}
           {run && runIsActive(run.status) && run.requirement_version !== requirementVersion && <p role="status">{label(`The active execution still uses requirement v${run.requirement_version}. Stop and confirm its end before restarting with new requirements.`, `正在执行的运行仍依据要求 v${run.requirement_version}。如需按新要求重做，先请求停止并确认结束。`)}</p>}
-          <p className="work-run-send-scope">{session.provider} · {session.source_id} · {tasks.find(task => task.id === session.task_id)?.title || label('Entire work', '整个工作')} · {label('Protected directory', '保护目录')} {session.scope_root || session.scope_id} · {session.desktop ? desktopAccess(session.desktop,zh) : session.read_only ? label('Read only', '只读') : label('Writes within the selected scope', '所选范围内写入')}</p>
+          <p className="work-run-send-scope">{session.provider==='KIMI_CODE' ? 'Kimi Code' : session.provider} · {session.source_id} · {tasks.find(task => task.id === session.task_id)?.title || label('Entire work', '整个工作')} · {label('Protected directory', '保护目录')} {session.scope_root || session.scope_id} · {session.desktop ? desktopAccess(session.desktop,zh) : session.provider==='KIMI_CODE' || session.provider==='DEEPSEEK_HARNESS' ? label('Text review only','仅文本复核') : session.read_only ? label('Read only', '只读') : label('Writes within the selected scope', '所选范围内写入')}</p>
           <WorkRunContext key={draftKey} client={client} workId={workId} artifacts={artifacts} fileResult={run?.file_result} selected={contexts} disabled={busy || queueUncertain}
             onChange={choices => { setContexts(choices); memory.contexts.set(draftKey, choices); }} />
           <textarea id={`run-input-${session.id}`} value={input} disabled={queueUncertain} maxLength={100000} rows={4} onChange={event => { setInput(event.target.value); memory.drafts.set(draftKey, event.target.value); }} />
@@ -731,12 +759,15 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             <small>{wakeLabel(session.dispatch_readiness.source_kind, zh)}</small>}
           <button disabled={busy || loading || queueBlock.occupied || queueBlock.unavailable || queueUncertain || active || inputRequirement !== requirementVersion || !canDispatch(session) || !input.trim()}>{label('Start execution', '开始执行')}</button>
           {waking?.sessionId===session.id && <DispatchWakeStatus client={client} workId={workId} sessionId={session.id} kind={waking.kind}/>}
-          {active && <small>{label('This draft has not been sent. Send it after the current execution ends, or request a stop and wait for confirmation.', '此草稿尚未发送。当前执行结束后再发送，或请求停止并等待确认。')}</small>}
+          {canGuide ? <div className="work-guide-shortcut">
+            <small>{label('This input is for the next turn. To change the current task, use guidance.', '上面的输入留给下一轮。要修改正在执行的任务，请使用本轮引导。')}</small>
+            <button type="button" className="work-quiet" onClick={focusGuidance}>{label('Go to guidance','去引导本轮')}</button>
+          </div> : active && <small>{label('This draft has not been sent. Send it after the current execution ends.', '上面的输入尚未发送，可在当前执行结束后发送。')}</small>}
           {!canDispatch(session) && <small>{label('Input unavailable', '输入不可用')} {dispatchFailure(session.dispatch_readiness?.reason_code ?? session.reason_code,zh)}</small>}
         </form>
         <WorkPendingInstructionPanel key={`${workId}:${session.id}`} client={client} workId={workId} sessionId={session.id}
           sessionRevision={session.revision} predecessorRunId={predecessor?.id} visible={visible} disabled={busy}
-          canEnqueue={Boolean(predecessor && !['CANCELLING', 'UNCERTAIN'].includes(predecessor.status) &&
+          canEnqueue={Boolean(session.provider !== 'KIMI_CODE' && predecessor && !['CANCELLING', 'UNCERTAIN'].includes(predecessor.status) &&
             session.status === 'READY' && session.capabilities.send && inputRequirement === requirementVersion)}
           draft={{ input, requirement_version: inputRequirement, context_refs: contexts.map(choice => choice.ref) }}
           memory={memory.pendingInstructions} onBlockChange={setQueueBlock}
@@ -792,7 +823,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           <div className="run-protection">
             <div>
               <strong>{label('Directory protection','目录保护')}</strong>
-              <span>{session.source_id==='local' ? label('Local','本机') : session.source_id}</span>
+              <span title={session.source_id}>{sourceLabel(session.source_id)}</span>
               <span>{run.history_status==='SUMMARY_ONLY' ? label('Only the summary remains','仅保留摘要') :
                 runFiles ? runFiles.baseline_id===runFiles.version_id ?
                 label('No version change','版本无变化') : label('Both versions recorded','已记录前后版本') :
@@ -815,8 +846,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             ? label('Manually taken over. The original outcome is unknown. Directory version saved.', '已人工接管，原执行结果未知，已保存目录版本。')
             : run.reason_code==='RUN_RECOVERY_DISCONNECT'
               ? label('Disconnect requested. Verify the original run before taking over.', '已请求关闭原执行通道，核实后可接管。')
-              : desktopFailure(run.reason_code,zh) || displayCode(run.reason_code)}</p>}
-          {run.status === 'UNCERTAIN' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${run.id}:reconcile`, {}, `${executionBase(workId)}/runs/${encodeURIComponent(run.id)}/reconcile`, () => { setRefresh(value => value + 1); })}>{label('Reconcile execution', '核对执行结果')}</button>}
+              : sessionReason(run.reason_code,zh)}</p>}
+          {run.status === 'UNCERTAIN' && session.provider==='CODEX' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${run.id}:reconcile`, {}, `${executionBase(workId)}/runs/${encodeURIComponent(run.id)}/reconcile`, () => { setRefresh(value => value + 1); })}>{label('Reconcile execution', '核对执行结果')}</button>}
           {run.status === 'UNCERTAIN' && <WorkRunRecovery key={run.id} client={client} workId={workId} runId={run.id}
             onRecovered={() => setRefresh(value => value + 1)} />}
           {pending.map(action => {

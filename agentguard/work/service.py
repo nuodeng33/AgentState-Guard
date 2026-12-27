@@ -42,7 +42,7 @@ class WorkService:
         if operation == "run-artifact" and payload.get("artifact_id") is None:
             payload.pop("artifact_id", None)
         if operation == "session-create":
-            for key in ("defer_start", "nickname", "desktop"):
+            for key in ("defer_start", "nickname", "desktop", "kimi_profile_id"):
                 if not payload.get(key):
                     payload.pop(key, None)
         if operation == "team-start":
@@ -772,8 +772,10 @@ class WorkService:
             """, (work_id, team_task_id, team_task_id, team_task_id, work_id))
         planned = {}
         for task_id, state, when, agent, run_id, session_id, team_id in rows:
-            planned[task_id] = dict(plan_state=state, activated_at=when, planned_agent=agent,
-                                    plan_run_id=run_id, planned_session_id=session_id)
+            planned[task_id] = {
+                "plan_state": state, "activated_at": when, "planned_agent": agent,
+                "plan_run_id": run_id, "planned_session_id": session_id,
+            }
             if team_id:
                 planned[task_id]['team_id'] = team_id
         return planned

@@ -84,10 +84,14 @@ function Entry({row,labels,time,zh,onOpenRun,onOpenArtifact}:EntryProps) {
   const attention = ['WAITING','UNCERTAIN','HELD'].includes(state);
   const tone = state==='FAILED'||state==='REJECTED'||kind==='INTERRUPTION' ? 'error' : attention ? 'attention'
     : kind==='DELIVERY' ? 'result' : ['ASSIGNMENT','HANDOFF','INSTRUCTION'].includes(kind) ? 'route' : 'note';
-  const heading = kinds[kind][zh?0:1];
+  const draft = row.draft_role;
+  const heading = draft==='PLAN' ? (zh?'分工草稿':'Assignment draft')
+    : draft==='REVIEW' ? (zh?'复核草稿':'Review draft') : kinds[kind][zh?0:1];
   const duplicate = origin && destination && origin.session_id===destination.session_id &&
     origin.run_id===destination.run_id && origin.event_seq===destination.event_seq;
-  const text = row.text.trim();
+  const text = draft==='PLAN' ? (zh?'这份草稿未派发。实际分工见派工记录。':'Not dispatched. See the assignments for actual recipients.')
+    : draft==='REVIEW' ? (zh?'这份草稿未用于验收。以最终复核记录为准。':'Not used for acceptance. See the final review.')
+    : row.text.trim();
   const excerpt = Array.from(text.split('\n',4).join('\n')).slice(0,120).join('').trimEnd();
   const long = excerpt.length < text.length;
   const preview = long && !expanded ? excerpt+'…' : text;
@@ -120,7 +124,7 @@ function Entry({row,labels,time,zh,onOpenRun,onOpenArtifact}:EntryProps) {
       {long && <button type="button" className="timeline-toggle" aria-expanded={expanded}
         onClick={()=>setExpanded(value=>!value)}>{expanded ? (zh?'收起':'Show less') :
           row.truncated ? (zh?'展开摘录':'Expand excerpt') : (zh?'展开全文':'Show full text')}</button>}
-      {row.truncated && <small>{zh?'此处仅显示摘录':'Excerpt only'}</small>}
+      {row.truncated && !draft && <small>{zh?'此处仅显示摘录':'Excerpt only'}</small>}
       {row.reason_code && (attention || tone==='error') && <small title={row.reason_code}>{zh?'原因':'Reason'} · {reason(row.reason_code,zh)}</small>}
       {(origin || destination || (artifact_id && version && onOpenArtifact)) && <div className="timeline-links">
         {origin && open(origin,sourceAction)}

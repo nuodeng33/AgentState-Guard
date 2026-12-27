@@ -30,6 +30,10 @@
 .work-session-create { padding: 0 0 14px; border-bottom: 1px solid var(--border-2); margin-bottom: 14px; }
 .work-session-create footer { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .work-session-identity { display: block; }
+.kimi-review-info { padding:10px 12px; margin-block:8px; background:var(--bg-surface-2); border-inline-start:3px solid var(--border-2); border-radius:5px; font-size:13px; }
+.kimi-review-info dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin-block:8px; }
+.kimi-review-info dt, .kimi-review-info small { color:var(--text-2); }
+.kimi-review-info dd { margin:0; overflow-wrap:anywhere; }
 .work-session-modes { border: 0; padding: 0; margin: 12px 0; display: flex; flex-wrap: wrap; gap: 12px; }
 .work-session-modes legend { font-size: 13px; margin-bottom: 4px; }
 .work-session-modes label, .work-sessions .work-session-check { display: flex; align-items: center; gap: 7px; margin: 5px 0; }
@@ -107,3 +111,6 @@
   .work-sessions .run-protection { grid-template-columns:minmax(0,1fr); }
   .work-sessions .run-protection .run-recover-files { grid-column:1; grid-row:auto; justify-self:start; }
 }
+.work-guide-shortcut { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px; }
+.work-guide-shortcut small { flex:1 1 205px;line-height:1.55; }
+.work-guide-shortcut .work-quiet { color:var(--work-strong);white-space:nowrap; }

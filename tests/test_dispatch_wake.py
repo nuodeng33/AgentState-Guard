@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from agentguard.api.execution import execution_router
 from agentguard.recovery.protection_domains import DomainError
-from tests.test_execution_core import create_session, wait_for
+from tests.test_execution_core import Discovery, create_session, wait_for
 
 pytest_plugins = ("tests.test_execution_core",)
 
@@ -41,6 +41,71 @@ def test_dispatch_after_disconnect_runs_once_and_replays_receipt(setup):
         wait_for(lambda: client.get(route + "/runs/" + result["run_id"]).json(), lambda r: r["state"] == "COMPLETED")
         assert setup["owner"]["creates"] == 2 and setup["owner"]["sends"] == 1
         assert client.post(route + "/dispatch", json={**command, "input": "changed"}).json()["reason_code"] == "WORK_REQUEST_REUSED"
+
+
+@pytest.mark.parametrize("action", ["connect", "dispatch"])
+@pytest.mark.parametrize("observation", ["ready", "timeout", "disabled", "shutdown"])
+def test_early_manual_launch_waits_only_for_first_observation(setup, monkeypatch, action, observation):
+    runtime = setup["runtime"]
+    runtime.start()
+    wait_for(lambda: runtime.accepting, bool)
+    sid = create_session(setup)["id"]
+    runtime.close_session(sid)
+    with runtime.service() as service:
+        service.session_state(sid, "DISCONNECTED", "CORE_RESTARTED")
+    protection = runtime.protection
+    protection.background_discovery = True
+    first = protection.initial_discovery_complete
+    first.clear()
+    waits = []
+    sources = Discovery.sources
+
+    def inventory(self):
+        data = sources(self)
+        if not first.is_set():
+            data["items"][0]["state"] = "NOT_PROBED"
+        elif observation == "disabled":
+            data["items"][0]["enabled"] = False
+        return data
+
+    def observe(timeout):
+        waits.append(timeout)
+        if observation == "timeout":
+            return False
+        if observation == "shutdown":
+            runtime.stop_event.set()
+        first.set()
+        return True
+
+    monkeypatch.setattr(Discovery, "sources", inventory)
+    monkeypatch.setattr(first, "wait", observe)
+    app = FastAPI()
+    app.include_router(execution_router(runtime))
+    path = f"/api/v1/works/{setup['work_id']}/sessions/{sid}"
+    with TestClient(app) as client:
+        revision = client.get(path).json()["revision"]
+        assert not waits
+        command = {"request_id": str(uuid4()), "expected_revision": revision}
+        if action == "dispatch":
+            command.update(input="Update the file", requirement_version=1)
+        else:
+            command.update(control_consent=True)
+        result = client.post(path + "/" + action, json=command)
+        assert waits == [4]
+        if observation != "ready":
+            reason = "EXECUTION_RUNTIME_UNAVAILABLE" if observation == "shutdown" else "DISCOVERY_SOURCE_NOT_CURRENT"
+            assert result.json()["reason_code"] == reason
+            assert setup["owner"]["creates"] == 1 and setup["owner"]["sends"] == 0
+            return
+        assert result.is_success, result.text
+        assert client.post(path + "/" + action, json=command).json() == result.json()
+        assert waits == [4]
+        wait_for(lambda: client.get(path).json(), lambda row: row["state"] == "READY")
+        if action == "dispatch":
+            run = path + "/runs/" + result.json()["run_id"]
+            wait_for(lambda: client.get(run).json(), lambda row: row["state"] == "COMPLETED")
+        assert setup["owner"]["creates"] == 2
+        assert setup["owner"]["sends"] == int(action == "dispatch")
 
 
 def test_changed_wsl_registration_never_wakes_replacement(setup, monkeypatch):

@@ -71,7 +71,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
     return task && previous && previous!==version ? task.title+' · '+l('Requirement','要求')+' v'+previous : task?.title ?? id;
   };
   const session=(id:string)=>sessions.find(s=>s.id===id);
-  const candidates=(id:string)=>sessions.filter(s=>s.work_id===workId && canDispatch(s) && (!s.task_id || s.task_id===id));
+  const candidates=(id:string)=>sessions.filter(s=>s.work_id===workId && s.provider!=='KIMI_CODE' && canDispatch(s) && (!s.task_id || s.task_id===id));
   const selected=new Map(choices.map(c=>[c.task_id,c]));
   const manualTasks=tasks.filter(t=>!t.stage?.team_id);
   const rows=manualTasks.flatMap(t=>selected.has(t.id)?[{task:t,choice:selected.get(t.id)!}]:[]);
@@ -89,6 +89,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
     WAITING:l('Waiting','待派发'),STARTING:l('Starting','正在启动'),RUNNING:l('Running','执行中')};
   const reasons:Record<string,string>={
     STAGE_PLAN_ALREADY_ACTIVE:l('This work already has an active plan.','此工作已有执行中的计划。'),
+    PENDING_INSTRUCTION_SLOT_OCCUPIED:l('Resolve the queued or held instruction for this session first.','此会话已有待执行或待核对的下一条指令，请先处理。'),
     STAGE_PLAN_TASK_MISMATCH:l('Choose a session bound to this task or to the whole work.','请选择负责此任务或整个工作的会话。'),
     STAGE_PLAN_DEPENDENCY_MISSING:l('Include the unfinished prerequisites.','请选入尚未完成的前置任务。'),
     STAGE_PLAN_OUTPUT_INCOMPLETE:l('The previous output is incomplete. Check the original run before sharing it.', '前一步的输出不完整，派发已暂停。请先核对原始执行记录。'),

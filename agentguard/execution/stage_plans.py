@@ -53,6 +53,8 @@ class StagePlanMixin:
         if not task:
             raise WorkError("WORK_TASK_NOT_FOUND", 404)
         session = self.one("work_sessions", session_id, work_id)
+        if session["provider"] == "KIMI_CODE":
+            raise WorkError("KIMI_REVIEW_AGENT_UNSUPPORTED", 422)
         if session["task_id"] not in (None, task_id) or session["state"] == "ARCHIVED":
             raise WorkError("STAGE_PLAN_TASK_MISMATCH")
         identity = json.loads(session["identity_json"])
@@ -114,6 +116,13 @@ class StagePlanMixin:
                 session, deps, fingerprint = self._stage_selection(
                     work_id, task_id, sid
                 )
+                # Serialize both reservation directions under the same writer
+                # transaction as pending.enqueue_pending. Steering adds no run.
+                if conn.execute(
+                    "SELECT 1 FROM work_pending_instructions WHERE session_id=? AND state IN ('PENDING','HELD')",
+                    (sid,),
+                ).fetchone():
+                    raise WorkError("PENDING_INSTRUCTION_SLOT_OCCUPIED")
                 if self.dispatch_readiness(session)["state"] not in (
                     "READY",
                     "CAN_START",

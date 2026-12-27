@@ -3,6 +3,7 @@ import { ApiActionError, type ApiClient } from '../api/client';
 import { executionBase, type ExecutionRun, type RunEvent, type WorkSession } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
 import { readRunWindow, steerFailure } from './runJournalRows';
+import { dispatchFailure } from './DispatchWakeStatus';
 import './WorkRunSteer.css';
 
 type Result='ACCEPTED'|'REJECTED'|'UNCERTAIN';
@@ -100,7 +101,12 @@ function SteerPanel({client,workId,session,run,disabled,memory,events,onChanged,
     ? {id:outstanding.payload.request_id,state:'UNCERTAIN' as const,after:outstanding.seq,previous:true} : undefined;
   const check=pending(request)?request:recovered;
   const previousPending=request?.state==='REJECTED' && request.reason==='STEER_UNCONFIRMED' && confirmed<=request.after;
-  const supports=session.provider==='CODEX' && session.capabilities.steer===true && request?.reason!=='STEER_UNSUPPORTED';
+  const dsh=session.provider==='DEEPSEEK_HARNESS' && session.capabilities.steer_protocol==='DSH_NEXT_STEP';
+  const kimi=session.provider==='KIMI_CODE' && session.capabilities.steer_protocol==='KIMI_ACP' &&
+    session.read_only && !session.capabilities.write;
+  const supports=(session.provider==='CODEX' || dsh || kimi) && session.capabilities.steer===true && request?.reason!=='STEER_UNSUPPORTED';
+  const claimed=dsh && request && events.some(e=>e.kind==='STATUS' && e.payload.kind==='guidance.claimed' &&
+    e.payload.request_id===request.id);
   const running=run.status==='RUNNING';
   const maySend=supports && running && run.steer_ready===true && session.status==='READY' &&
     Number.isSafeInteger(run.revision) && (run.revision || 0)>0 && !run.pending_responses.length;
@@ -154,14 +160,25 @@ function SteerPanel({client,workId,session,run,disabled,memory,events,onChanged,
     }
   }
 
-  if(!running && !draft.input && !check)return null;
+  if(!running && !draft.input && !check){
+    // A quick reply can finish before React paints the POST receipt.
+    if(request?.state!=='ACCEPTED')return null;
+    return <div className="run-steer run-steer-receipt" data-state="ACCEPTED">
+      <span role="status">{zh?'本轮已接收引导。请在执行记录中核对结果。':
+        'Guidance received for this turn. Check the run activity for the result.'}</span>
+    </div>;
+  }
   if(!supports && !check && !draft.input)return <small className="run-steer-unsupported">{steerFailure('STEER_UNSUPPORTED',zh)}</small>;
-  const reason=steerFailure(request?.reason,zh);
+  const reason=kimi && request?.reason?.startsWith('KIMI_') ? dispatchFailure(request.reason,zh) : steerFailure(request?.reason,zh);
   const notice=check?.state==='SENDING' ? (zh?'正在发送补充要求…':'Sending guidance…') :
     check ? (zh?'尚未确认是否送达，已暂停再次发送。':'Delivery is unconfirmed. Further guidance is paused.') :
     !supports ? steerFailure('STEER_UNSUPPORTED',zh) :
     request?.previous ? (zh?'上次引导的回执已核对，详见执行记录。':'Previous receipt checked. See run activity.') :
     request?.reason==='STEER_UNCONFIRMED' && !previousPending ? (zh?'已收到上次引导的回执，这条草稿尚未发送。':'Previous receipt received. This draft is unsent.') :
+    request?.state==='ACCEPTED' && claimed ? (zh?'DSH 已在本轮下一步读取补充要求。':'DSH picked up the guidance in this turn.') :
+    request?.state==='ACCEPTED' && dsh ? (zh?'DSH 本轮已接收，等当前步骤完成后处理。':'DSH received the guidance for the next step of this turn.') :
+    request?.state==='ACCEPTED' && kimi ? (zh?'Kimi 已接收补充要求，原任务继续，当前答复可能重新生成。':
+      'Kimi accepted your guidance. The original task continues and the current reply may be regenerated.') :
     request?.state==='ACCEPTED' ? (zh?'当前轮次已接收补充要求，后续进度见执行记录。':
       'Guidance accepted for this turn. See run activity for progress.') :
     request?.state==='REJECTED' ? reason || (zh?'本次引导未被接收，请核对执行状态。':'Guidance rejected. Check the run status.') : '';
@@ -173,12 +190,17 @@ function SteerPanel({client,workId,session,run,disabled,memory,events,onChanged,
       {!draft.open && draft.input && !check && <small>{zh?'草稿':'Draft'}</small>}
     </button>
     <div id={area} hidden={!draft.open}>
-      <p>{zh?'补充给当前成员，在同一轮继续执行。不会新开任务或重新启动。':
-        'Add instructions to this agent’s current turn. The run will continue without restarting.'}</p>
+      <p>{kimi ? (zh?'Kimi 会在原任务中继续处理补充要求，可能重新生成当前答复。':
+        'Kimi continues the original task and may regenerate the current reply to include your guidance.') :
+        dsh ? (zh?'DSH 会先完成正在生成的内容，再在本轮按补充要求继续。只处理文本，原稿保留在进度里。':
+        'DSH finishes its current step and continues in this turn. Text only. The earlier draft stays in progress.') :
+        (zh?'补充给当前成员，在同一轮继续执行。不会新开任务或重新启动。':
+        'Add instructions to this agent’s current turn. The run will continue without restarting.')}</p>
       <label>
         {zh?'补充要求':'Additional instructions'}
         <textarea value={draft.input} rows={3} maxLength={4000} disabled={disabled || !!check || !!previousPending || !maySend}
-          placeholder={zh?'例如，保留原稿，另存校对结果。':'For example, keep the original and save the revision separately.'}
+          placeholder={dsh || kimi ? (zh?'例如，开放时间改为 11:25，最终只给修订后的公告。':'For example, change the opening time to 11:25 and return only the revised notice.') :
+            zh?'例如，保留原稿，另存校对结果。':'For example, keep the original and save the revision separately.'}
           onChange={e=>save({input:e.target.value,open:true,settledId:draft.settledId})}/>
       </label>
       {supports && !check && !previousPending && <div className="run-steer-actions">

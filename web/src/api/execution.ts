@@ -1,9 +1,12 @@
 import { ApiRequestError, type ApiClient } from './client';
 import { readDesktop, readThread, type AgentDesktop, type CodexThread } from './agentDesktop';
 
+export const KIMI_TEXT_STORE = 'ASG_KIMI_TEXT_REVIEW';
+
 export interface ManagedCapabilities {
   create: boolean; continue: boolean; send: boolean; stream: boolean;
   cancel: boolean; fork: boolean; write: boolean; responses?: boolean; steer?: boolean;
+  steer_protocol?: 'DSH_NEXT_STEP' | 'KIMI_ACP';
 }
 
 export interface WorkSession {
@@ -110,6 +113,8 @@ const reason = (value: unknown) => typeof value === 'string' && /^[A-Z0-9_]{1,64
 
 export function canDispatch(session: WorkSession) {
   const readiness = session.dispatch_readiness;
+  if (session.provider==='KIMI_CODE' && (session.status!=='READY' || session.store_id!==KIMI_TEXT_STORE ||
+      !session.read_only || session.capabilities.write)) return false;
   if (!readiness) return session.status === 'READY' && session.capabilities.send;
   if (readiness.state === 'CAN_START') return session.status === 'DISCONNECTED' &&
     (readiness.source_kind === 'NATIVE' || readiness.source_kind === 'WSL');
@@ -125,6 +130,13 @@ export function normalizeSession(value: unknown): WorkSession {
   const id = text(item.id ?? item.session_id);
   if (!id) throw new ApiRequestError('Invalid session record');
   const status = text(item.status ?? item.state);
+  const dshStep = item.provider==='DEEPSEEK_HARNESS' && item.source_id==='local' &&
+    item.read_only===true && capabilities.write===false && capabilities.scope_enforcement==='NO_TOOLS' &&
+    capabilities.steer_protocol==='DSH_NEXT_STEP';
+  const kimi = item.provider==='KIMI_CODE';
+  const kimiReview = kimi && item.store_id===KIMI_TEXT_STORE && item.read_only===true &&
+    capabilities.write===false && capabilities.scope_enforcement==='NO_TOOLS';
+  const kimiSteer = kimiReview && capabilities.steer_protocol==='KIMI_ACP';
   return { id, work_id: text(item.work_id), nickname: text(item.nickname).slice(0, 120), provider: text(item.provider), source_id: text(item.source_id),
     desktop: item.provider==='CODEX' && item.source_id==='local' ? readDesktop(item.desktop) : undefined,
     codex_thread: item.provider==='CODEX' && item.source_id==='local' ? readThread(item.codex_thread) : undefined,
@@ -132,20 +144,24 @@ export function normalizeSession(value: unknown): WorkSession {
     scope_root: text(item.scope_root), task_id: text(item.task_id) || null, native_session_id: text(item.native_session_id) || null,
     status: ['CREATING', 'CONNECTING', 'READY', 'DISCONNECTED', 'UNCERTAIN', 'UNAVAILABLE', 'ARCHIVED'].includes(status) ? status as WorkSession['status'] : 'UNAVAILABLE',
     connection_state: text(item.connection_state), read_only: item.read_only !== false,
-    dispatch_readiness: item.dispatch_readiness === undefined ? undefined : {
+    dispatch_readiness: kimi && (status==='DISCONNECTED' || readiness.state==='CAN_START') ?
+      {state:'UNAVAILABLE',reason_code:'KIMI_REVIEW_NO_RESUME'} :
+      item.dispatch_readiness === undefined ? undefined : {
       state: readiness.state === 'READY' || readiness.state === 'CAN_START' ? readiness.state : 'UNAVAILABLE',
       source_kind: readiness.source_kind === 'NATIVE' || readiness.source_kind === 'WSL' ? readiness.source_kind : undefined,
       reason_code: reason(readiness.reason_code),
     },
     revision: number(item.revision), reason_code: reason(item.reason_code ?? item.reason),
-    capabilities: { create: capabilities.create === true, continue: capabilities.continue === true,
-      steer: item.provider==='CODEX' && capabilities.steer===true,
-      send: capabilities.send === true, stream: capabilities.stream === true, cancel: capabilities.cancel === true,
-      fork: capabilities.fork === true, write: capabilities.write === true,
-      responses: typeof capabilities.responses === 'boolean' ? capabilities.responses : undefined } };
+    capabilities: { create: capabilities.create === true, continue: !kimi && capabilities.continue === true,
+      steer: (item.provider==='CODEX' || dshStep || kimiSteer && status==='READY') && capabilities.steer===true,
+      steer_protocol: dshStep ? 'DSH_NEXT_STEP' : kimiSteer ? 'KIMI_ACP' : undefined,
+      send: capabilities.send === true && (!kimi || kimiReview && status==='READY'),
+      stream: capabilities.stream === true, cancel: capabilities.cancel === true,
+      fork: !kimi && capabilities.fork === true, write: !kimi && capabilities.write === true,
+      responses: kimi ? false : typeof capabilities.responses === 'boolean' ? capabilities.responses : undefined } };
 }
 
-export function normalizeRun(value: unknown): ExecutionRun {
+export function normalizeRun(value: unknown, provider?: string): ExecutionRun {
   const item = object(value), fileResult = object(item.file_result);
   const id = text(item.id ?? item.run_id);
   if (!id) throw new ApiRequestError('Invalid execution record');
@@ -159,7 +175,9 @@ export function normalizeRun(value: unknown): ExecutionRun {
   return { id, session_id: text(item.session_id), requirement_version: number(item.requirement_version),
     desktop,
     baseline_id: text(item.baseline_id) || undefined,
-    steer_ready: item.dispatch_state==='ACCEPTED' && !!text(item.native_turn_id).trim(),
+    // Kimi has no native turn ID. Core alone can confirm the active prompt.
+    steer_ready: item.dispatch_state==='ACCEPTED' && ((provider ?? item.provider)==='KIMI_CODE'
+      ? status==='RUNNING' && item.steer_ready===true : !!text(item.native_turn_id).trim()),
     teamRole: role==='PLAN' || role==='EXECUTE' || role==='REVIEW' ? role : undefined,
     status: ['PREPARING', 'QUEUED', 'DISPATCHING', 'RUNNING', 'WAITING_APPROVAL', 'WAITING_INPUT', 'CANCELLING', 'FINALIZING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'UNCERTAIN'].includes(status) ? status as RunStatus : 'UNCERTAIN',
     sharedContext: readSharedContext(object(item.input).shared_context),

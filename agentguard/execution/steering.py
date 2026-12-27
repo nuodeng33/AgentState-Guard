@@ -1,4 +1,4 @@
-"""Durable, at-most-once text guidance for an acknowledged Codex turn."""
+"""Durable, at-most-once text guidance for a verified active turn."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ import sqlite3
 from agentguard.evidence.models import EventType
 from agentguard.work.service import WorkError
 
+from .kimi import STORE as KIMI_STORE
+from .kimi import KimiReviewProvider
 from .protocol import RpcRemoteError
-from .providers import CodexProvider, ProviderError
+from .providers import CodexProvider, DshTextProvider, ProviderError
 from .recovery import dispatch_receipt
 from .service import (
     CONTROL_RESERVE,
@@ -80,18 +82,51 @@ def recover_steering(service, conn):
         )
 
 
+def advertises_guidance(session, capabilities):
+    if capabilities.get("steer") is not True:
+        return False
+    if session["provider"] == "CODEX":
+        return True
+    if session["provider"] == "KIMI_CODE":
+        return (
+            session["store_id"] == KIMI_STORE
+            and bool(session["read_only"])
+            and capabilities.get("steer_protocol") == "KIMI_ACP"
+            and capabilities.get("scope_enforcement") == "NO_TOOLS"
+            and capabilities.get("write") is False
+        )
+    if session["provider"] == "DEEPSEEK_HARNESS":
+        return (
+            session["source_id"] == "local"
+            and bool(session["read_only"])
+            and capabilities.get("steer_protocol") == "DSH_NEXT_STEP"
+            and capabilities.get("scope_enforcement") == "NO_TOOLS"
+            and capabilities.get("write") is False
+        )
+    return False
+
+
+def supports_guidance(provider, session, capabilities):
+    clients = {
+        "CODEX": CodexProvider,
+        "DEEPSEEK_HARNESS": DshTextProvider,
+        "KIMI_CODE": KimiReviewProvider,
+    }
+    return advertises_guidance(session, capabilities) and isinstance(
+        provider, clients[session["provider"]]
+    )
+
+
 def _active(runtime, session, run):
     if not runtime.accepting or runtime.stop_event.is_set():
         raise WorkError("EXECUTION_RUNTIME_UNAVAILABLE", 503)
-    if (
-        session["provider"] != "CODEX"
-        or json.loads(session["capabilities_json"]).get("steer") is not True
-    ):
+    capabilities = json.loads(session["capabilities_json"])
+    if capabilities.get("steer") is not True:
         raise WorkError("STEER_UNSUPPORTED")
     if (
         run["state"] != "RUNNING"
         or run["dispatch_state"] != "ACCEPTED"
-        or not run["native_turn_id"]
+        or (not run["native_turn_id"] and session["provider"] != "KIMI_CODE")
         or session["state"] != "READY"
     ):
         raise WorkError("STEER_RUN_NOT_ACTIVE")
@@ -107,7 +142,7 @@ def _active(runtime, session, run):
         or channel.get("native_session_id") != session["native_session_id"]
         or channel.get("awaiting_turn") is not None
         or channel.get("streaming") != (run["id"], run["native_turn_id"])
-        or not isinstance(channel.get("provider"), CodexProvider)
+        or not supports_guidance(channel.get("provider"), session, capabilities)
         or not channel["provider"].rpc.alive
     ):
         raise WorkError("STEER_TARGET_CHANGED")
@@ -211,6 +246,12 @@ def _dispatch(runtime, command, channel, provider, expected_session, expected_ru
             expected_session["native_session_id"],
             expected_run["native_turn_id"],
             command.input,
+            request_id=str(command.request_id),
+            **(
+                {"expected_run_id": expected_run["id"]}
+                if isinstance(provider, KimiReviewProvider)
+                else {}
+            ),
         )
         return "ACCEPTED", None
     except RpcRemoteError as error:

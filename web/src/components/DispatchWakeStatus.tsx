@@ -16,12 +16,21 @@ export function dispatchFailure(code: string | null | undefined, zh: boolean) {
   const desktopMessage=desktopFailure(code,zh);
   if (desktopMessage) return desktopMessage;
   const reasons: Record<string, [string, string]> = {
+    DISCOVERY_SOURCE_NOT_CURRENT: ['The selected environment is not ready. Refresh discovery and check its connection before retrying.', '所选环境尚未就绪。请刷新发现，确认环境已连接后重试。'],
+    EXECUTION_RUNTIME_UNAVAILABLE: ['Execution is unavailable. Check the Core connection before retrying.', '执行服务暂不可用，请确认 Core 已连接后重试。'],
     TEAM_MEMBER_RESERVED: ['This agent is reserved by a team. Check team progress instead.', '该会话正参与自主协作，请查看团队进度。'],
     SESSION_ON_DEMAND: ['Starts on first dispatch.', '首次派工时启动。'],
     DSH_TEXT_PROFILE_UNVERIFIED: ['This DSH installation did not pass the text-only profile check.', '此 DSH 安装未通过纯文本执行配置核验。'],
     DSH_TEXT_REVIEW_ONLY: ['DSH accepts new, read-only text review sessions.', 'DSH 仅支持新的只读文本复核会话。'],
     DSH_NATIVE_CREDENTIALS_UNAVAILABLE: ['Sign in to the local DSH application, then retry.', '请在本机 DSH 中检查账户登录后重试。'],
     DSH_ASG_STORE_REQUIRED: ['Choose the ASG text review session for DSH.', '请选择 DSH 的 ASG 文本复核会话。'],
+    KIMI_TEXT_PROFILE_UNVERIFIED: ['ASG could not verify the Kimi Code 2.11.1 text-only profile. Check the Linux installation.', 'Kimi Code 2.11.1 的纯文本配置未通过核验，请检查 Linux 中的安装。'],
+    KIMI_TEXT_REVIEW_ONLY: ['Kimi accepts new, read-only text review sessions for direct assignments.', 'Kimi 仅支持新建只读文本复核会话，可单独派工。'],
+    KIMI_REVIEW_CONFIG_REQUIRED: ['Set ASG_KIMI_REVIEW_CONFIG for ASG to the absolute Linux path of the Kimi Code 2.11.1 review configuration file.', '启动 ASG 时，请用 ASG_KIMI_REVIEW_CONFIG 指定 Kimi Code 2.11.1 复核配置文件在 Linux 中的绝对路径。'],
+    KIMI_REVIEW_AUTH_REQUIRED: ['Check Kimi authorization in the selected Linux environment, then refresh.', '请在所选 Linux 环境中检查 Kimi 授权，然后刷新。'],
+    KIMI_REVIEW_SANDBOX_UNAVAILABLE: ['The Linux text-only sandbox is unavailable. Check the selected environment.', 'Linux 纯文本沙箱不可用，请检查所选环境。'],
+    KIMI_REVIEW_NO_RESUME: ['This Kimi connection has ended. Create a new session to continue. Past runs remain available.', 'Kimi 连接已断开，请新建会话继续。历史执行记录仍可查阅。'],
+    KIMI_REVIEW_AGENT_UNSUPPORTED: ['Use Kimi Code 2.11.1 in Linux or a connected WSL environment for direct text review.', '请使用 Linux 或已连接的 WSL 中的 Kimi Code 2.11.1 单独复核文本。'],
     SESSION_WAKE_TIMEOUT: ['Still waiting for the session. Retry the same request to check for a receipt.', '等待会话启动超时，可核对并重试原请求。'],
     EXECUTION_WRITER_BUSY: ['Another execution is using this directory. Wait for it to finish.', '另一个执行正在使用此目录，请等待它结束。'],
     EXECUTION_SCOPE_CONFLICT_UNVERIFIED: ['Directory overlap could not be verified. Check the selected directories.', '无法核实两个目录是否重叠，请检查所选目录。'],

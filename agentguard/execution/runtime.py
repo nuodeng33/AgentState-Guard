@@ -239,9 +239,15 @@ class ExecutionRuntime:
         if self.provider_factory:
             return self.provider_factory(session, on_message)
         from .protocol import RpcProcess
-        from .providers import CodexProvider, KimiProvider
+        from .providers import CodexProvider
         from .scope_readiness import PreparedExecution, UnixScopeProof
         identity = json.loads(session['identity_json'])
+        if session['provider'] == 'KIMI_CODE':
+            from .kimi import STORE, KimiReviewProcess, KimiReviewProvider
+            if session['store_id'] != STORE or not session['read_only'] or session['mode'] != 'NEW':
+                raise WorkError('KIMI_TEXT_REVIEW_ONLY', 422)
+            process = KimiReviewProcess(self.domains, identity, on_message)
+            return KimiReviewProvider(process, on_event=on_message)
         if session['provider'] == 'DEEPSEEK_HARNESS':
             from .dsh import STORE, DshTextProcess
             from .providers import DshTextProvider
@@ -251,15 +257,15 @@ class ExecutionRuntime:
             process = DshTextProcess(identity['entry_path'], self.domains.state_dir, session['id'],
                                      identity['binding']['root'], on_message)
             return DshTextProvider(process, on_event=on_message)
+        if session['provider'] != 'CODEX':
+            raise WorkError('EXECUTION_PROVIDER_UNSUPPORTED', 422)
         prepared = self.domains.prepare_execution(identity, session['provider'])
         if not isinstance(prepared, PreparedExecution) or (
                 prepared.proof is not None and (not isinstance(prepared.proof, UnixScopeProof)
                 or not prepared.proof.matches(identity, prepared.launch))):
             raise WorkError('EXECUTION_SCOPE_PROOF_INVALID')
         process = RpcProcess(**prepared.launch, on_message=on_message)
-        if session['provider'] == 'CODEX':
-            return CodexProvider(process, on_event=on_message, scope_proof=prepared.proof)
-        return KimiProvider(process, on_event=on_message)
+        return CodexProvider(process, on_event=on_message, scope_proof=prepared.proof)
 
     def _validate_selection(self, service, session):
         try:
@@ -356,8 +362,9 @@ class ExecutionRuntime:
                 with self.lock:
                     if self.stop_event.is_set() or self.channels.get(session_id) is not channel:
                         raise WorkError('SESSION_CONNECTION_INTERRUPTED')
+                    from .steering import supports_guidance
                     service.session_ready(session_id, native_id, generation, {**capabilities, 'send': True, 'stream': True,
-                        'steer': session['provider'] == 'CODEX' and isinstance(provider, CodexProvider) and capabilities.get('steer') is True,
+                        'steer': supports_guidance(provider, session, capabilities),
                         'responses': capabilities.get('responses', True), 'cancel': True, 'ownership': 'ASG_MANAGED'})
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             reason = getattr(exc, 'reason_code', getattr(exc, 'code', 'SESSION_CONNECTION_FAILED'))
@@ -489,7 +496,8 @@ class ExecutionRuntime:
                     channel['awaiting_turn'] = [] if channel['match_turn'] else None
                     channel['awaiting_bytes'] = 0
                 result = channel['provider'].start_turn(session['native_session_id'], self._prompt(snapshot),
-                    cwd=snapshot['identity']['binding']['root'], read_only=bool(session['read_only']))
+                    cwd=snapshot['identity']['binding']['root'], read_only=bool(session['read_only']),
+                    **({'run_id':run_id} if session['provider']=='KIMI_CODE' else {}))
                 with self.lock:
                     turn_id = result.get('native_turn_id')
                     with service.db.transaction() as conn:
@@ -519,8 +527,21 @@ class ExecutionRuntime:
             with self.journal() as service:
                 row = service.one('work_runs', run_id)
             if row['state'] not in TERMINAL and row['state'] != 'FINALIZING':
-                self._fail_run(run_id, 'FAILED' if row['dispatch_state'] == 'NOT_SENT' else 'UNCERTAIN',
-                               getattr(exc, 'reason_code', getattr(exc, 'code', 'RUN_DISPATCH_FAILED')))
+                reason = getattr(exc, 'reason_code', getattr(exc, 'code', 'RUN_DISPATCH_FAILED'))
+                # An unconfirmed ACP text result must not leave a seemingly
+                # ready driver that can receive another prompt or stale input.
+                retire = None
+                if reason in ('STEER_UNCONFIRMED', 'EXECUTION_OUTPUT_MISMATCH'):
+                    with self.lock, self.journal() as service:
+                        current = self.channels.get(session_id)
+                        if (current and current['generation'] == row['generation'] and current['run_id'] == run_id
+                                and current['session']['provider'] in ('KIMI_CODE', 'DEEPSEEK_HARNESS')):
+                            self._flush(current)
+                            service.session_state(session_id, 'DISCONNECTED', reason)
+                            retire = current
+                self._fail_run(run_id, 'FAILED' if row['dispatch_state'] == 'NOT_SENT' else 'UNCERTAIN', reason)
+                if retire:
+                    self._close_channel(retire)
 
     def _message(self, session_id, generation, raw):
         try:
@@ -544,6 +565,9 @@ class ExecutionRuntime:
             return
         kind, payload = event['kind'], event.get('payload', {})
         if event.get('native_session_id') not in {None, channel.get('native_session_id')}:
+            return
+        if (channel['session']['provider'] in {'DEEPSEEK_HARNESS', 'KIMI_CODE'}
+                and kind != 'connection.failed' and not event.get('native_session_id')):
             return
         if kind in {'plan.updated', 'message.phase'} and (
                 not event.get('native_session_id')
@@ -573,6 +597,23 @@ class ExecutionRuntime:
                 return
             turn_id = event.get('native_turn_id')
             if run['native_turn_id'] and turn_id and run['native_turn_id'] != turn_id:
+                return
+            if ((kind == 'turn.started' and turn_id and channel['session']['provider'] == 'DEEPSEEK_HARNESS')
+                    or (kind == 'prompt.active' and not turn_id and channel['session']['provider'] == 'KIMI_CODE')):
+                # ACP keeps the original RPC open. DSH reports the driver's
+                # native claim. Kimi exposes activity but no turn identifier.
+                if run['dispatch_state'] != 'SENDING' or run['native_turn_id']:
+                    return
+                with service.db.transaction() as conn:
+                    if turn_id and conn.execute("SELECT 1 FROM work_runs WHERE session_id=? AND native_turn_id=?",
+                                    (channel['session_id'], turn_id)).fetchone():
+                        raise WorkError('EXECUTION_PROVIDER_TURN_MISMATCH')
+                    service.append(conn, run_id, 'DISPATCH_ACCEPTED', {'native_turn_id': turn_id})
+                    conn.execute("""UPDATE work_runs SET native_turn_id=?,dispatch_state='ACCEPTED',
+                        state=CASE WHEN state='DISPATCHING' THEN 'RUNNING' ELSE state END,
+                        reason_code=CASE WHEN state='DISPATCHING' THEN 'RUN_ACCEPTED' ELSE reason_code END,
+                        revision=revision+1,updated_at=? WHERE id=?""", (turn_id, now(), run_id))
+                channel['streaming'] = (run_id, turn_id)
                 return
             if kind == 'turn.started' and turn_id and not run['native_turn_id']:
                 with service.db.transaction() as conn:
@@ -606,7 +647,8 @@ class ExecutionRuntime:
                         self._buffer_text(channel, {**payload, 'text': suffix}, completed=True)
                     return
             if kind == 'output.delta':
-                if channel['session']['provider'] == 'DEEPSEEK_HARNESS' and run['state'] == 'DISPATCHING':
+                if (channel['session']['provider'] == 'DEEPSEEK_HARNESS' and run['state'] == 'DISPATCHING'
+                        and not turn_id and isinstance(payload.get('text'), str) and payload['text'].strip()):
                     # ACP has no turn ID. A native text chunk confirms this session
                     # received the prompt; the local send intent alone cannot.
                     with service.db.transaction() as conn:
@@ -823,12 +865,22 @@ class ExecutionRuntime:
                 conn.execute("UPDATE work_runs SET state='CANCELLED',reason_code='CANCELLED_BEFORE_DISPATCH',revision=revision+1,completed_at=? WHERE id=? AND dispatch_state='NOT_SENT'", (now(), run_id))
             return
         try:
-            if not channel or channel['run_id'] != run_id:
-                raise WorkError('SESSION_CONNECTION_LOST')
-            if channel['session']['provider'] == 'CODEX' and not run['native_turn_id']:
-                return
-            channel['cancel_sent'] = True
-            channel['provider'].cancel(channel['native_session_id'], run['native_turn_id'])
+            with self.lock:
+                if (not channel or self.channels.get(session_id) is not channel or channel['run_id'] != run_id
+                        or channel['generation'] != run['generation']):
+                    raise WorkError('SESSION_CONNECTION_LOST')
+                if channel['cancel_sent']:
+                    return
+                pinned_dsh = (channel['session']['provider']=='DEEPSEEK_HARNESS'
+                              and getattr(channel['provider'], 'capabilities', {}).get('steer_protocol')=='DSH_NEXT_STEP')
+                if (channel['session']['provider'] == 'CODEX' or pinned_dsh) and not run['native_turn_id']:
+                    return
+                if channel['session']['provider']=='KIMI_CODE' and run['dispatch_state']!='ACCEPTED':
+                    return
+                channel['cancel_sent'] = True
+                provider, native = channel['provider'], channel['native_session_id']
+            provider.cancel(native, run['native_turn_id'],
+                            **({'expected_run_id':run_id} if channel['session']['provider']=='KIMI_CODE' else {}))
             with self.journal() as service, service.db.transaction() as conn:
                 service.append(conn, run_id, 'CANCEL_SENT', {})
         except (OSError, RuntimeError, ValueError):

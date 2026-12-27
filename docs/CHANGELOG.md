@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-27 — Guide DSH during a task and opt in to Kimi text review
+
+- Guide an active, verified Windows DSH session at its next step. Check the receipt and the later inbox claim separately. Keep superseded planning and review drafts out of assignments and delivery.
+- Run a single Kimi Code reviewer in a verified Linux or connected WSL sandbox. Confirm the model and endpoint before creation. Guidance uses the active prompt only. File tools, automatic dispatch and resumption are disabled.
+- When reopening a saved agent immediately after startup, briefly wait for the first environment observation before validating the original grant. No launch request is replayed.
+- Preserve Codex turn guidance. A stale target, ambiguous reply or malformed message never starts a replacement prompt. The work timeline links directly to the original draft.
+- No database migration. [Setup and limits](AGENT_GUIDANCE_20261227.md) · [Acceptance](verification/AGENT_GUIDANCE_20261227.json)
+
 ## 2026-12-27 — Guide an active turn and roll back a run
 
 - Send a text update to the current Codex turn with a pinned session, turn and run revision. Follow the instruction and its receipt in the team timeline. An uncertain response blocks further sends. Checking a receipt never repeats the instruction.

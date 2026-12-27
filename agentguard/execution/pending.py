@@ -89,12 +89,28 @@ class PendingInstructionMixin:
         return {'session': metadata, 'requirement_version': requirement_version,
                 'requirement': requirement[0], 'task': task, 'context_versions': versions}, resolved
 
+    def _require_pending_owner(self, work_id, session_id, predecessor_id):
+        """A normal queue must never take the next turn from a stage scheduler."""
+        self.ensure_session_free(session_id)
+        # The predecessor may still be running after revocation. It cannot
+        # become an unplanned successor's authority, even after the plan ends.
+        if self.conn.execute(
+            """SELECT 1 FROM work_stage_steps WHERE run_id=? AND session_id=?
+               UNION ALL
+               SELECT 1 FROM work_stage_plans p JOIN work_stage_steps st ON st.plan_id=p.id
+               WHERE p.work_id=? AND p.state IN ('ACTIVE','HELD') AND st.session_id=? LIMIT 1""",
+            (predecessor_id, session_id, work_id, session_id),
+        ).fetchone():
+            raise WorkError('STAGE_PLAN_SESSION_RESERVED')
+
     def enqueue_pending(self, work_id, session_id, command):
         from .service import ACTIVE, MAX_EVENT, digest, encoded, reject_sensitive
         previous = self.work.receipt('pending-enqueue', [work_id, session_id], command)
         if previous is not None:
             return previous
         session = self.one('work_sessions', session_id, work_id)
+        if session['provider'] == 'KIMI_CODE':
+            raise WorkError('KIMI_TEXT_REVIEW_ONLY', 422)
         if session['state'] != 'READY' or not json.loads(session['capabilities_json']).get('send'):
             raise WorkError('SESSION_NOT_READY')
         self.validate_selection(session['application_id'], session['store_id'], session['scope_id'], expected=json.loads(session['identity_json']))
@@ -112,7 +128,7 @@ class PendingInstructionMixin:
 
         def apply(conn, timestamp):
             current = self.one('work_sessions', session_id, work_id)
-            self.ensure_session_free(session_id)
+            self._require_pending_owner(work_id, session_id, str(command.predecessor_run_id))
             if current['revision'] != command.expected_revision or current['state'] != 'READY':
                 raise WorkError('SESSION_REVISION_CONFLICT')
             self.verify_shared_context(work_id, shared)
@@ -170,9 +186,12 @@ class PendingInstructionMixin:
 
     def _assert_pending_promotion(self, pending_id, session, command):
         from .service import digest
+        if session['provider'] == 'KIMI_CODE':
+            raise WorkError('KIMI_TEXT_REVIEW_ONLY', 422)
         row = self._pending_row(pending_id, session['work_id'], session['id'])
         if row['state'] != 'PENDING' or str(command.request_id) != row['promotion_request_id']:
             raise WorkError('PENDING_INSTRUCTION_NOT_ACTIVE')
+        self._require_pending_owner(row['work_id'], row['session_id'], row['predecessor_run_id'])
         snapshot = json.loads(row['snapshot_json'])
         if digest(snapshot) != row['snapshot_digest'] or command.input != snapshot['input']:
             raise WorkError('PENDING_INPUT_CHANGED')

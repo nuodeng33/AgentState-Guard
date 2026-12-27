@@ -2,6 +2,7 @@
 
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agentguard.api.execution import execution_router
-from agentguard.execution.models import CreateSession, WorkSharing
+from agentguard.execution.models import AuthorizeStages, CreateSession, WorkSharing
 from agentguard.execution.runtime import ExecutionRuntime
 from agentguard.work.delivery import DeliveryService, SaveRunArtifact
 from agentguard.work.models import (
@@ -21,7 +22,8 @@ from agentguard.work.models import (
 )
 from agentguard.work.service import WorkError
 from tests.test_execution_core import wait_for
-from tests.test_pending_instructions import QueueProvider
+from tests.test_execution_failures import queue_run
+from tests.test_pending_instructions import QueueProvider, pending_read, queue
 
 pytest_plugins = ("tests.test_execution_core",)
 
@@ -110,10 +112,10 @@ class PlanCase:
         wait_for(status, lambda value: value == "READY")
         return sid
 
-    def approve(self, steps, requirement_version=1):
+    def approval(self, steps, requirement_version=1):
         with self.runtime.service() as svc:
             revision = svc.work.get(self.work)["revision"]
-        command = {
+        return {
             "request_id": str(uuid4()),
             "expected_revision": revision,
             "requirement_version": requirement_version,
@@ -123,6 +125,9 @@ class PlanCase:
                 for task, sid, text in steps
             ],
         }
+
+    def approve(self, steps, requirement_version=1):
+        command = self.approval(steps, requirement_version)
         created = self.client.post(self.root + "/stage-plan", json=command)
         assert created.status_code == 201, created.text
         replay = self.client.post(self.root + "/stage-plan", json=command)
@@ -154,6 +159,105 @@ def case(setup):
     value = PlanCase(setup)
     yield value
     value.client.close()
+
+
+def test_planned_run_cannot_become_an_unplanned_queue_parent(case):
+    task, sid = case.task("First stage"), case.session()
+    case.approve([(task, sid, "Review")])
+    run = wait_for(lambda: case.run(task), lambda r: r.get("state") == "RUNNING")
+    for revoked in (False, True):
+        if revoked:
+            case.revoke()
+        with pytest.raises(WorkError, match="STAGE_PLAN_SESSION_RESERVED"):
+            queue(case.setup, sid, run["id"])
+        assert pending_read(case.setup, sid) is None
+        assert case.run(task)["state"] == "RUNNING"
+    assert case.owner["sends"] == 1 and case.owner["cancels"] == 0
+
+
+def test_preexisting_legacy_queue_on_a_stage_is_held_after_finalization(
+    case, monkeypatch
+):
+    from agentguard.execution.pending import PendingInstructionMixin
+
+    task, sid = case.task("Review"), case.session()
+    case.approve([(task, sid, "Review")])
+    run = wait_for(lambda: case.run(task), lambda r: r.get("state") == "RUNNING")
+    # An older build could persist this queue before its predecessor ended.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(
+            PendingInstructionMixin, "_require_pending_owner", lambda *_: None
+        )
+        queue(case.setup, sid, run["id"])
+    case.providers[sid].finish()
+    item = wait_for(
+        lambda: pending_read(case.setup, sid), lambda r: r["state"] == "HELD"
+    )
+    assert item["reason_code"] == "STAGE_PLAN_SESSION_RESERVED"
+    assert item["promoted_run_id"] is None
+    wait_for(case.plan, lambda p: p["state"] == "COMPLETED")
+    assert case.owner["sends"] == 1
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_stage_authorization_respects_only_the_selected_pending_slot(case, held):
+    first, second = case.task("First"), case.task("Second")
+    sid, free = case.session(), case.session(new_scope=True)
+    run_id = queue_run(case.setup, {"id": sid})
+    queue(case.setup, sid, run_id)
+    if held:
+        with case.runtime.service() as service:
+            service.hold_pending(sid, "TEST_HOLD")
+    command = case.approval([(first, free, "First"), (second, sid, "Second")])
+    denied = case.client.post(case.root + "/stage-plan", json=command)
+    assert denied.status_code == 409
+    assert denied.json()["reason_code"] == "PENDING_INSTRUCTION_SLOT_OCCUPIED"
+    assert case.plan() is None
+    assert pending_read(case.setup, sid)["state"] == ("HELD" if held else "PENDING")
+    case.approve([(first, free, "Separate session")])
+    wait_for(lambda: case.run(first), lambda r: r.get("state") == "RUNNING")
+
+
+def test_manual_queue_remains_blocked_until_held_stage_releases_its_session(case):
+    task, sid = case.task("Waiting"), case.session()
+    run_id = queue_run(case.setup, {"id": sid})
+    plan_id = case.approve([(task, sid, "Review")])
+    with case.runtime.service() as service:
+        service.hold_stage(case.work, plan_id, task, "TEST_HOLD")
+    assert case.plan()["state"] == "HELD"
+    with pytest.raises(WorkError, match="STAGE_PLAN_SESSION_RESERVED"):
+        queue(case.setup, sid, run_id)
+    case.revoke()
+    queue(case.setup, sid, run_id)
+    assert pending_read(case.setup, sid)["state"] == "PENDING"
+
+
+def test_concurrent_authorization_and_queue_use_one_session_reservation(case):
+    task, sid = case.task("Waiting"), case.session()
+    run_id = queue_run(case.setup, {"id": sid})
+    barrier = threading.Barrier(2)
+    command = AuthorizeStages.model_validate(case.approval([(task, sid, "Review")]))
+
+    def reserve(plan):
+        barrier.wait(timeout=8)
+        try:
+            if plan:
+                with case.runtime.service() as service:
+                    service.authorize_stages(case.work, command)
+            else:
+                queue(case.setup, sid, run_id)
+            return "OK"
+        except WorkError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(reserve, [True, False]))
+    if case.plan():
+        assert results == ["OK", "STAGE_PLAN_SESSION_RESERVED"]
+        assert pending_read(case.setup, sid) is None
+    else:
+        assert results == ["PENDING_INSTRUCTION_SLOT_OCCUPIED", "OK"]
+        assert pending_read(case.setup, sid)["state"] == "PENDING"
 
 
 @pytest.mark.parametrize("sharing", [False, True])

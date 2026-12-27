@@ -30,6 +30,7 @@ from agentguard.execution.models import (
     WorkSharing,
 )
 from agentguard.execution.service import TERMINAL
+from agentguard.execution.steering import advertises_guidance
 from agentguard.work.delivery import (
     AcceptSubmission,
     CreateSubmission,
@@ -46,18 +47,26 @@ def execution_router(runtime, planner=lambda: None):
     journal_reads = {'sessions', 'session', 'run', 'runs', 'events', 'team_status',
                      'execution_summary', 'stage_plan', 'context_sharing', 'timeline'}
 
+    def require_writer(*, launching=False):
+        # Saved sessions can already be visible while the first background
+        # observation still says NOT_PROBED. Wait before opening a transaction,
+        # never replay a write, and leave source/identity checks in force.
+        if launching and runtime.accepting and runtime.awaiting_discovery():
+            runtime.protection.initial_discovery_complete.wait(timeout=4)
+        if not runtime.accepting or runtime.stop_event.is_set():
+            raise WorkError('EXECUTION_RUNTIME_UNAVAILABLE', 503)
+
     def invoke(method, *args, write=False, **kwargs):
         try:
-            if write and not runtime.accepting:
-                raise WorkError('EXECUTION_RUNTIME_UNAVAILABLE', 503)
+            if write:
+                require_writer(launching=method in {'create_session', 'connect', 'start_run'})
             # Polling the timeline does not need a second database connection for file protection.
             with (runtime.journal() if not write and method in journal_reads else runtime.service()) as service:
                 result = getattr(service, method)(*args, **kwargs)
             if method in {'sessions', 'session'}:
                 for row in result['items'] if method == 'sessions' else [result]:
                     capabilities = row['capabilities']
-                    capabilities['steer'] = (row['provider'] == 'CODEX' and row['state'] == 'READY'
-                                             and capabilities.get('steer') is True)
+                    capabilities['steer'] = row['state'] == 'READY' and advertises_guidance(row, capabilities)
             if write:
                 runtime.notify()
             return result
@@ -205,8 +214,7 @@ def execution_router(runtime, planner=lambda: None):
     @router.post('/{session_id}/dispatch', status_code=201)
     def dispatch(work_id: UUID, session_id: UUID, command: StartRun):
         try:
-            if not runtime.accepting:
-                raise WorkError('EXECUTION_RUNTIME_UNAVAILABLE', 503)
+            require_writer(launching=True)
             return runtime.dispatch(str(work_id), str(session_id), command)
         except (WorkError, OSError, RuntimeError, ValueError, sqlite3.Error) as error:
             return JSONResponse({'reason_code': getattr(error, 'code', getattr(error, 'reason_code', 'EXECUTION_STORAGE_UNAVAILABLE'))},
