@@ -1,0 +1,203 @@
+{
+  "product_commit": "f3ff8a796994f65b5e6661527861ebba064b1e36",
+  "public_branch": "fix/windows-native-install",
+  "verified_local_date": "2026-12-27",
+  "scope": "Windows 10 x64, locally installed classic Notepad and system Chrome. Isolated application fixtures. Agent identities, paths, prompts and private data are excluded.",
+  "separate_local_onnx_vector_reopen_test": "PASS",
+  "process_inventory_regression": {
+    "reported_interpreter_entry_became_null": true,
+    "registered_executable_still_matches": true,
+    "fresh_live_dispatches": 1,
+    "live_application_actions": [
+      "open",
+      "set_text",
+      "read",
+      "save"
+    ],
+    "original_intact": true,
+    "windows_regression_passed": 83,
+    "linux_regression_passed": 83
+  },
+  "controlled_apps": {
+    "two_private_notepads": {
+      "desktop_isolation": true,
+      "distinct_processes": true,
+      "remaining_owned_pids": 0,
+      "remaining_desktops": 0,
+      "foreground_unchanged": true,
+      "clipboard_sequence_unchanged": true,
+      "samples": 24,
+      "owned_foreground": false,
+      "cursor_changes": 0
+    },
+    "separate_chrome_process_groups": {
+      "independent_pages": 4,
+      "repetitions": 3,
+      "different_control_handles": true,
+      "different_pngs": true,
+      "closing_first_keeps_others": true,
+      "connections_sampled": 0,
+      "remaining_profiles": 0,
+      "remaining_processes": 0
+    },
+    "test_page_wrong_then_correct_ticket": true
+  },
+  "production_web_controlled_provider": {
+    "tests": 590,
+    "files": 69,
+    "mobile_width": 390,
+    "zoom_and_close": true,
+    "stop_no_reopen": true,
+    "codex_archive_and_restore_ui": true
+  },
+  "source_windows_live_codex": {
+    "resume": {
+      "same_native": true,
+      "runs": 2,
+      "one_dispatch_per_run": true,
+      "old_view_expired": true,
+      "new_screen": true,
+      "new_text_confirmed": true,
+      "source_unchanged": true
+    },
+    "explicit_desktop_stop": {
+      "wrong_id": 409,
+      "stop_effective": true,
+      "closed": true,
+      "preview_cleared": true,
+      "no_new_file": true,
+      "unchanged_input": true,
+      "no_repeat": true,
+      "origin_archive": true,
+      "execution_verdict": "DESKTOP_STOPPED"
+    }
+  },
+  "ubuntu_ext4_selected_tests": {
+    "passed": 145,
+    "skipped_windows_only": 8
+  },
+  "local_core_windows_python312": {
+    "passed": 1902,
+    "skipped": 32,
+    "skip_note": "Platform or opt-in checks and an optional model test. The model test passed separately with ONNX Runtime installed."
+  },
+  "windows_live_installed": {
+    "team": {
+      "selected": 3,
+      "unselected": 1,
+      "lead": "DeepSeek Harness",
+      "workers": [
+        "Codex private Notepad",
+        "Codex offline Chrome"
+      ],
+      "same_worker_names": true,
+      "unselected_never_started": true,
+      "runs": 4,
+      "sealed_stages": 4,
+      "one_dispatch_per_run": true,
+      "editor_actions": [
+        "open",
+        "set_text",
+        "read",
+        "save"
+      ],
+      "browser_actions": [
+        "open",
+        "fill",
+        "click",
+        "read"
+      ],
+      "source_not_modified": true,
+      "export_digest_checked": true,
+      "delivery_includes_observed_identifiers": true,
+      "native_thread_ids_distinct": true,
+      "archive_confirmed_in_codex": true
+    },
+    "sampling": {
+      "samples": 268,
+      "simultaneous_samples": 69,
+      "foreground_hits": 0,
+      "clipboard_unchanged": true,
+      "max_codex": 2
+    },
+    "application_processes_released": true,
+    "integrity_check": true,
+    "ui": {
+      "source": "Production assets served by the installed Core in an isolated browser and data directory.",
+      "static_assets_equal": true,
+      "both_screen_ids_match": true,
+      "both_outputs_and_suffixes_match": true,
+      "card_and_roster_names_match_before_and_after_completion": true,
+      "mobile_width": 390,
+      "both_archived_via_ui": true
+    }
+  },
+  "isolated_profile_upgrade": {
+    "before_schema": 10,
+    "after_schema": 25,
+    "original_tables": 23,
+    "original_row_count": 2403,
+    "all_original_rows_preserved": true,
+    "bridge_once": true,
+    "reopened": true,
+    "source_unchanged": true,
+    "all_six_sha256_and_mtimes_match": true,
+    "integrity_check": "ok",
+    "foreign_key_check": "ok",
+    "temporary_copy_removed": true
+  },
+  "windows_artifact": {
+    "workflow": 51995488279,
+    "artifact": 17930857780,
+    "zip_sha256": "fc0d2f3de9987bf04bd25bf9e4d409eed30febe42035790131b063023da07c70",
+    "msi_sha256": "8a87c607b338dfc0384884f0080510cd76fa67d843425688c65dd863ec251cdb",
+    "installed_sha256": {
+      "agentguard-sidecar.exe": "30684db1c3444c8609a7e45ecc58edaab810b3660615159a0ef77c75d631d632",
+      "agentstate-guard.exe": "57a8a83531f4bbf817820a319d2055a9cffe0091408e3fc9a1a16e15d6b04dc4"
+    }
+  },
+  "github_actions": {
+    "Android Build": {
+      "id": 51995488354,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488354"
+    },
+    "Android Emulator Runtime": {
+      "id": 51995488326,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488326"
+    },
+    "Core CI": {
+      "id": 51995488035,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488035",
+      "jobs": {
+        "frontend": "success",
+        "test (3.13)": "success",
+        "test (3.12)": "success",
+        "test (3.11)": "success",
+        "local-workflow": "success",
+        "pending-instruction-windows": "success",
+        "wheel": "success"
+      }
+    },
+    "Desktop Windows": {
+      "id": 51995488279,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279",
+      "jobs": {
+        "recovery-process": "success",
+        "sidecar-build": "success",
+        "frontend-build": "success",
+        "tauri-build": "success",
+        "sidecar-smoke": "success",
+        "msi-smoke": "success",
+        "runtime-smoke": "success"
+      }
+    }
+  }
+}

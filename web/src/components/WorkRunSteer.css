@@ -1,0 +1,32 @@
+.run-steer, .work-sessions .run-steer-unsupported {
+  display:block; margin-block:10px; font-size:12px; color:var(--text-2); overflow-wrap:anywhere;
+}
+.run-steer {
+  padding:4px 10px; border-inline-start:2px solid var(--work); background:var(--bg-surface-2);
+  border-radius:0 6px 6px 0; min-width:0;
+}
+.work-sessions .run-steer .run-steer-toggle {
+  display:flex; align-items:center; gap:6px; width:100%; text-align:start; font-weight:600;
+  min-height:32px; font-size:13px; padding:3px 0; border:none; background:none; color:var(--work-strong);
+}
+.run-steer-toggle small { margin-inline-start:auto; }
+.work-sessions .run-steer p { font-size:12px; margin:2px 0 8px; }
+.work-sessions .run-steer label { color:var(--text-1); font-size:13px; min-width:0; margin:0; }
+.work-sessions .run-steer textarea { line-height:1.6; min-width:0; box-sizing:border-box; max-height:160px; }
+.run-steer-actions, .run-steer-receipt {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; margin:6px 0; line-height:1.55;
+}
+.run-steer-actions { justify-content:space-between; }
+.run-steer-actions small { font-variant-numeric:tabular-nums; }
+.work-sessions .run-steer .run-steer-actions button, .work-sessions .run-steer-receipt button {
+  padding:5px 12px; font-size:12px; min-height:32px; color:var(--work-strong);
+}
+.work-sessions .run-steer-actions button:enabled { border-color:var(--work); font-weight:600; }
+.run-steer-receipt > span { flex:1 1 170px; min-width:0; }
+.run-steer-receipt[data-state=UNCERTAIN] > span,
+.run-steer-receipt[data-state=REJECTED] > span { color:var(--st-failed); }
+.run-steer [role=alert] { flex:1 0 100%; }
+@media(max-width:430px) {
+  .work-sessions .run-steer button { min-height:36px; }
+  .run-steer-receipt > span { flex-basis:100%; }
+}

@@ -9,7 +9,8 @@ from agentguard.storage.migrations import MigrationEngine
 
 
 def _setup():
-    tmp = Path(tempfile.mktemp(suffix=".db"))
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as reserved:
+        tmp = Path(reserved.name)
     conn = sqlite3.connect(str(tmp))
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT, checksum TEXT, duration_ms INTEGER)")
     conn.commit()

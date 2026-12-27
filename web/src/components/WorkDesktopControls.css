@@ -1,0 +1,27 @@
+.work-menu-bar .work-native {
+  display: flex; align-items: center; justify-content: end;
+  gap: 6px; margin-inline-start: auto; min-width: 0; font-size: 12px;
+}
+.work-menu-bar .work-native-hide.work-menu-trigger {
+  display: inline-flex; gap: 6px; align-items:center; color: var(--work);
+}
+.work-menu-bar .work-native-retry {
+  display: flex; align-items: center; gap: 5px; color:var(--text-2);
+}
+.work-menu-bar .work-native-retry button { color: var(--work); white-space:nowrap; }
+.work-native dialog {
+  width: min(398px, 90vw); background:var(--bg-surface-1); color:var(--text-1);
+  border:1px solid var(--border-1); border-radius:12px; padding:20px; box-shadow:var(--e-2);
+}
+.work-native dialog::backdrop { background:rgba(16,23,38,.34); }
+.work-native dialog h2 { font-size:18px; margin:0; }
+.work-native dialog p { font-size:14px; margin:12px 0; color:var(--text-2); line-height:1.55; }
+.work-native dialog > div { display:flex; justify-content:end; gap:8px; }
+.work-menu-bar .work-native dialog button { border-color:var(--border-2); }
+.work-native [role=alert] { color:var(--text-1); }
+@media (max-width:660px) {
+  .work-native-hide span { display:none; }
+  .work-menu-bar .work-native-hide.work-menu-trigger { padding-inline:4px; }
+  .work-menu-bar:has(.work-native-retry) {flex-wrap:wrap;}
+  .work-menu-bar .work-native:has(.work-native-retry) { flex-basis:100%; }
+}

@@ -1,0 +1,8 @@
+.work-run-recovery { margin-block: 10px 14px; min-width: 0; }
+.work-run-recovery section { margin-top: 10px; padding: 12px; font-size: 13px; line-height: 1.55; background: var(--bg-surface-2); border: 1px solid var(--border-2); border-radius: 7px; overflow-wrap: anywhere; }
+.work-run-recovery section > code { display: block; color: var(--text-2); margin: 4px 0 10px; }
+.work-run-recovery ul { padding: 0; margin: 0; list-style: none; max-height: 160px; overflow: auto; }
+.work-run-recovery li { display: flex; gap: 10px; padding: 4px 0; border-top: 1px solid var(--border-2); }
+.work-run-recovery li small { flex: 0 0 auto; }
+.work-sessions .work-run-recovery .work-session-check { align-items: flex-start; margin: 12px 0; }
+.work-run-recovery .work-session-check input { margin-top: 2px; }

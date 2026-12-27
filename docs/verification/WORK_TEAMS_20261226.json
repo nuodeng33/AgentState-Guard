@@ -1,0 +1,389 @@
+{
+  "date": "2026-12-26",
+  "product_commit": "05e740a6c561d4f0e24548d9201f3b54a72565d0",
+  "checks": {
+    "Core CI": {
+      "id": 51914871550,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871550",
+      "jobs": {
+        "frontend": "success",
+        "test (3.13)": "success",
+        "test (3.12)": "success",
+        "test (3.11)": "success",
+        "local-workflow": "success",
+        "pending-instruction-windows": "success",
+        "wheel": "success"
+      }
+    },
+    "Android Emulator Runtime": {
+      "id": 51914871571,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871571"
+    },
+    "Android Build": {
+      "id": 51914871555,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871555"
+    },
+    "Desktop Windows": {
+      "id": 51914871548,
+      "conclusion": "success",
+      "attempt": 1,
+      "url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548",
+      "jobs": {
+        "frontend-build": "success",
+        "sidecar-build": "success",
+        "recovery-process": "success",
+        "sidecar-smoke": "success",
+        "tauri-build": "success",
+        "msi-smoke": "success",
+        "runtime-smoke": "success"
+      }
+    }
+  },
+  "official_windows_package": {
+    "installer_url": "https://github.com/nuodeng33/AgentState-Guard/actions/runs/51914871548/artifacts/17900175072",
+    "archive_sha256": "f0d24caa22368b3fa4b641279c96c10d92c74360b99a675f868efafb500f472e",
+    "msi_sha256": "01ef58149e387e48ce0f67b1ff8899144bc731f9b78408979fdc25e083b985bc",
+    "msi_bytes": 79081472,
+    "installed_executables_match_archive": true,
+    "original_profile_unchanged": true,
+    "original_profile_upgrade_on_copy": {
+      "source_files": 6,
+      "before_schema": 10,
+      "original_tables": 23,
+      "original_row_count": 2403,
+      "sidecar_sha256": "1c9a135680c1578310a2ff8a9a770e2b47e711398d3ebc58aff081e8f73004b1",
+      "reopened_work": true,
+      "reopened_parent_child": true,
+      "reopened_artifact": true,
+      "retrieved_shared_context_twice": true,
+      "no_dispatch": true,
+      "team_api_available": true,
+      "stage_api_available": true,
+      "unchanged_migration_history": true,
+      "after_schema": 24,
+      "all_original_rows_preserved": true,
+      "bridge_once": true,
+      "reopened": true,
+      "team_and_vector_tables": true,
+      "final_table_count": 66,
+      "status": "PASS",
+      "source_unchanged": true,
+      "temporary_copy_removed": true,
+      "integrity_check": "ok",
+      "foreign_key_check": "ok"
+    },
+    "native_window": {
+      "method": "Background UI Automation on the installed Tauri window and WebView2 with an isolated copy of the completed Codex restart case.",
+      "completed_steps": 4,
+      "checkpoint_links_listed": 4,
+      "real_worker_output_checked": true,
+      "opened_saved_v1": true,
+      "focus_and_compare_requirement": true,
+      "new_runs": 0,
+      "successful_background_actions": 8,
+      "foreground_changes": 0,
+      "pointer_changes": 0,
+      "fixture_closed": true
+    },
+    "installed_core_live_team": {
+      "team": {
+        "interface": "Installed sidecar UI in headless Chromium on an isolated loopback port",
+        "data": "Synthetic work, separate folders, live provider sessions",
+        "seats": 4,
+        "selected": 3,
+        "ui_authorizations": 1,
+        "initial_native_sessions": 0,
+        "first_awake": "DSH",
+        "lead_scope": "NO_TOOLS",
+        "writer_scope": "PROVIDER_SANDBOX",
+        "unique_native_sessions": 3,
+        "unselected_native_sessions": 0,
+        "unselected_runs": 0,
+        "simultaneous_codex_processes": 2,
+        "rounds": 1,
+        "result": "TEAM_RESULT_SAVED",
+        "owner_acceptances": 0
+      },
+      "timing": {
+        "clock_origin": "First plan activation, in seconds",
+        "overlap_measure": "Intersection of the two Codex DISPATCH_ACCEPTED to PROVIDER_RESULT intervals",
+        "codex_overlap_seconds": 17.639309,
+        "elapsed_to_final_checkpoint_seconds": 63.119713,
+        "steps": [
+          {
+            "step": 1,
+            "role": "DSH",
+            "kind": "PLAN",
+            "round": 1,
+            "depends_on": [],
+            "upstream_outputs": [],
+            "activated_s": 0.0,
+            "dispatch_intent_s": 4.615169,
+            "accepted_s": 15.590383,
+            "provider_result_s": 15.623316,
+            "checkpoint_s": 15.872367,
+            "journal_events": 7,
+            "referenced_text_events": 1,
+            "completed_command_events": 0
+          },
+          {
+            "step": 2,
+            "role": "Codex-A",
+            "kind": "EXECUTE",
+            "round": 1,
+            "depends_on": [
+              1
+            ],
+            "upstream_outputs": [],
+            "activated_s": 16.990809,
+            "dispatch_intent_s": 19.992362,
+            "accepted_s": 20.216208,
+            "provider_result_s": 37.855517,
+            "checkpoint_s": 38.91921,
+            "journal_events": 15,
+            "referenced_text_events": 2,
+            "completed_command_events": 1
+          },
+          {
+            "step": 3,
+            "role": "Codex-B",
+            "kind": "EXECUTE",
+            "round": 1,
+            "depends_on": [
+              1
+            ],
+            "upstream_outputs": [],
+            "activated_s": 16.96243,
+            "dispatch_intent_s": 19.762329,
+            "accepted_s": 19.871238,
+            "provider_result_s": 49.804481,
+            "checkpoint_s": 50.458566,
+            "journal_events": 19,
+            "referenced_text_events": 2,
+            "completed_command_events": 3
+          },
+          {
+            "step": 4,
+            "role": "DSH",
+            "kind": "EXECUTE",
+            "round": 1,
+            "depends_on": [
+              2,
+              3
+            ],
+            "upstream_outputs": [
+              2,
+              3
+            ],
+            "activated_s": 50.476223,
+            "dispatch_intent_s": 51.021894,
+            "accepted_s": 55.659471,
+            "provider_result_s": 55.69035,
+            "checkpoint_s": 56.08349,
+            "journal_events": 7,
+            "referenced_text_events": 1,
+            "completed_command_events": 0
+          },
+          {
+            "step": 5,
+            "role": "DSH",
+            "kind": "REVIEW",
+            "round": 1,
+            "depends_on": [
+              2,
+              3,
+              4
+            ],
+            "upstream_outputs": [
+              2,
+              3,
+              4
+            ],
+            "activated_s": 57.149064,
+            "dispatch_intent_s": 57.595904,
+            "accepted_s": 62.812832,
+            "provider_result_s": 62.843775,
+            "checkpoint_s": 63.119713,
+            "journal_events": 7,
+            "referenced_text_events": 1,
+            "completed_command_events": 0
+          }
+        ]
+      },
+      "evidence": {
+        "unique_runs": 5,
+        "saved_checkpoints": 5,
+        "journal_payload_hashes_verified": 55,
+        "referenced_text_event_hashes_verified": 7,
+        "scope_manifest_hashes_verified": 6,
+        "one_dispatch_and_one_result_per_run": true,
+        "shared_reference_identifier_seen_by_all_steps": true,
+        "observed_peak_team_vectors": 3,
+        "team_vectors_after_completion": 0,
+        "work_vectors_retained": 2,
+        "reopened_saved_result_and_full_reader": true,
+        "same_artifact_version_and_body": true,
+        "new_runs_on_reopen": 0,
+        "verified_notice_departure": "23:46",
+        "verified_platform": 5,
+        "verified_distance_km": 154,
+        "files": {
+          "Codex-A": {
+            "file": "notice.txt",
+            "sha256": "3f08b85e0506661d8514e02430c31ce6e55b38a979999f10ccc6ff9a2fafd558",
+            "matches_scope_capture": true,
+            "full_text_in_final_result": true
+          },
+          "Codex-B": {
+            "file": "distance.txt",
+            "sha256": "6caf5087f3560f88af14746c1fc44ce2334806370ad687888dc5da8fa7cf3c19",
+            "matches_scope_capture": true,
+            "full_text_in_final_result": true
+          }
+        }
+      },
+      "cleanup": {
+        "archived_test_sessions": 4,
+        "test_job_processes_after_close": 0,
+        "original_test_listener_closed": true,
+        "auto_idle_before_archive": "Not independently observed. The test archived its sessions immediately after completion."
+      },
+      "verification_note": "The original checker also matched the invalid source time quoted in a correction note. Rechecked both actual files verbatim against the saved result and verified the same run journal on a copy. No second dispatch."
+    },
+    "direct_handoff_without_work_retrieval": {
+      "status": "PASS",
+      "selected": 2,
+      "activated": 2,
+      "unselected_untouched": true,
+      "turns": 4,
+      "ambient_sharing": false,
+      "ambient_marker_absent": true,
+      "direct_handoff_verified": true,
+      "source_only_marker_in_deliverable": true,
+      "minutes": 13,
+      "vectors_after_revocation": 0,
+      "session_release_before_archiving": 2,
+      "provider_children_before_archiving": 0,
+      "note": "A shared-mode observer expected at least one team embedding. This case had sharing disabled. Independent review of the same journal and process observations verified zero vectors throughout, and both selected channels had already closed."
+    }
+  },
+  "source_branch": "fix/windows-native-install",
+  "scope": "Windows x64. All model exercises used synthetic work, explicitly selected managed sessions and separate directories. The original profile was checked via copies.",
+  "local_regression": {
+    "python": {
+      "passed": 1796,
+      "skipped": 32,
+      "failed": 0
+    },
+    "frontend": {
+      "tests": 513,
+      "suites": 63,
+      "build": "PASS"
+    },
+    "git_index_html_sha256_lf": "9683090e1f6d9af8518707eb05532de1c89c46ea05ad949bb38cef6563857dc8",
+    "windows_vite_index_html_sha256": "02c71d3025fadba6be79f6eba0fe8fcdea80c5a82584ab31234487aab51b6cb4",
+    "index_matches_after_line_ending_normalization": true,
+    "all_javascript_and_css_assets_match_git_bytes": true,
+    "work_and_recovery_browser_checks": 22,
+    "queued_input_reopens_without_replay": true,
+    "optional_retrieval_suite_with_real_encoder": "7 passed",
+    "local_frozen_sidecar": {
+      "sha256": "60de7e5f2bf9f01bc63d476505887289afe8c2837a38c1592266b6d7f4bc4b8b",
+      "vector_persistence_reuse_revoke_regrant": "PASS",
+      "deferred_sessions": 4,
+      "native_sessions_before_selection": 0,
+      "runs_before_selection": 0,
+      "expanded_msi_payload_checked": true,
+      "packaged_main_only_difference": "Tauri MSI bundle marker"
+    }
+  },
+  "controlled_team_browser_before_final_startup_hint": {
+    "environment": "Real HTTP Core, production assets, local SQLite and controlled provider events. No live model.",
+    "cases": [
+      {
+        "variant": "Pause and extend after review",
+        "result": "PASS",
+        "htmlSHA256": "7eb7e40ac26d4d53459825195c4e4454b620c54a8d8858f7513a0ad1777d168c",
+        "browserErrors": 0,
+        "viewsSaved": 1,
+        "sessionsCreated": 4,
+        "steps": 8,
+        "teamsStarted": 1,
+        "pause": 1,
+        "resume": 2,
+        "sessions_activated": 3
+      },
+      {
+        "variant": "Recover safely without manual intervention",
+        "result": "PASS",
+        "htmlSHA256": "7eb7e40ac26d4d53459825195c4e4454b620c54a8d8858f7513a0ad1777d168c",
+        "browserErrors": 0,
+        "viewsSaved": 1,
+        "sessionsCreated": 4,
+        "steps": 6,
+        "teamsStarted": 1,
+        "pause": 0,
+        "resume": 0,
+        "sessions_activated": 3
+      }
+    ]
+  },
+  "live_source_exercises": {
+    "DSH_lead_Codex_writer": {
+      "rounds": 1,
+      "selected": 2,
+      "team_created_tasks": 4,
+      "unique_native_sessions": 2,
+      "idempotent_replay": true,
+      "unselected_never_connected": true,
+      "unselected_received_no_runs": true,
+      "true_27_minutes": true,
+      "source_id_in_result": true,
+      "worker_file_sha256": "102b9eac676600e696d8177edffb23782f48acd750b56a95cc8ff950fae0e64e",
+      "team_vectors_after_completion": 0,
+      "hot_work_vectors_retained": true,
+      "observed_peak_handoff_embeddings": 2,
+      "integrity_check": "ok",
+      "verified_output_event_digests": 20,
+      "verified_directory_versions": 4
+    },
+    "Codex_lead_Codex_writer": {
+      "result": "PASS",
+      "rounds": 1,
+      "unselected_untouched": true,
+      "verified_checkpoints": 4,
+      "text_batches": {
+        "lead_PLAN": 2,
+        "worker_EXECUTE": 2,
+        "lead_EXECUTE": 2,
+        "lead_REVIEW": 1
+      },
+      "artifact_matches": true,
+      "no_remaining_team_vectors": true,
+      "lead_directory_unchanged": true,
+      "worker_file_verified": true,
+      "event_digests_verified": 6,
+      "lead_connections": 2,
+      "unique_lead_bindings": 1,
+      "durable_plan_count": 1,
+      "plan_replays": 0,
+      "ledger_integrity_verified": true,
+      "worker_file_sha256": "b16538fd5ab16d09830686b5ea6912791dcf476aa88a05f312ab7d11b5ecb3e7",
+      "idempotent_replay_after_second_restart": true,
+      "archived_fixture_members": 3
+    },
+    "method": "The lead received a goal and acceptance criteria. Only shared Work material contained the synthetic trip ID. The 23:46 to 00:13 result and trip.txt were checked. For the Codex-only run, the first Core was closed after the plan finished while dispatch was paused. A second Core resumed it. A third opening verified the stored result and replayed the original request without dispatch.",
+    "diagnostics": "Early test runs exposed an event burst and a cold-start discovery race. The final checks use batched confirmed-turn output and wait for the initial inventory. Review is a model assessment, independent of owner acceptance."
+  },
+  "limits": [
+    "Tests establish the observed cases, not general model correctness or latency.",
+    "No automatic retry on unknown send outcome or ambiguous file effects.",
+    "No claim of native Claude control, nested provider delegation or access to arbitrary running conversations."
+  ]
+}
