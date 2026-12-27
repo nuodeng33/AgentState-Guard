@@ -26,6 +26,18 @@ const choose=(title:string,id:string,text:string)=>{
 };
 afterEach(cleanup);
 describe('Stage dispatch plan',()=>{
+  it('keeps live Kimi sessions out of automatic assignments',async()=>{
+    const {props,post}=fixture();
+    const kimi=normalizeSession({id:'k',work_id:'w',provider:'KIMI_CODE',store_id:'ASG_KIMI_TEXT_REVIEW',
+      source_id:'ubuntu',state:'READY',read_only:true,dispatch_readiness:{state:'READY'},
+      capabilities:{scope_enforcement:'NO_TOOLS',write:false,send:true}});
+    render(<WorkStagePlan {...props} sessions={[kimi]}/>);
+    click('Automatic dispatch plan');
+    fireEvent.click(await screen.findByRole('checkbox',{name:'Mix'}));
+    const picker=screen.getByLabelText('Agent for Mix') as HTMLSelectElement;
+    expect(Array.from(picker.options).map(item=>item.value)).toEqual(['']);
+    expect(post).not.toHaveBeenCalled();
+  });
   it('requires unfinished prerequisites and explicit review of eligible sessions and exact step instructions',async()=>{
     const {props,post,get}=fixture();
     render(<WorkStagePlan {...props}/>);

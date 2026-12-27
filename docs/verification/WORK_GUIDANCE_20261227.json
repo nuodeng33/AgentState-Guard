@@ -62,7 +62,7 @@
     "other_mutating_routes_permitted": false
   },
   "limits": [
-    "DSH does not expose live steering through this adapter.",
+    "This earlier Codex-only run predates DSH steering. See AGENT_GUIDANCE_20261227.json for the subsequent adapter.",
     "A steering receipt confirms acceptance. The output and disk are checked separately.",
     "File recovery covers selected, restorable directory entries. It cannot undo an external side effect."
   ]

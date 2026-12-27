@@ -414,7 +414,7 @@ def _public_events(conn, run, base, receipts, transfers_only):
             base.get("kind") in {"PLAN", "REVIEW"} and not progress
         ):
             continue
-        yield _row(
+        row = _row(
             base,
             f"message/{rid}/{seq}",
             at,
@@ -426,6 +426,11 @@ def _public_events(conn, run, base, receipts, transfers_only):
             origin=_link(run, seq),
             truncated=bool(run["output_truncated"]),
         )
+        # A partial lead response may contain valid-looking assignments or a
+        # PASS. Only the team controller can make those decisions effective.
+        if phase == "partial_answer" and base.get("kind") in {"PLAN", "REVIEW"}:
+            row["draft_role"] = base["kind"]
+        yield row
     for ref, (kind, seq, at, text) in questions.items():
         response = responses.get(ref)
         state = "RECORDED"

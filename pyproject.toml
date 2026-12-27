@@ -29,4 +29,4 @@ build-backend = "setuptools.build_meta"
 include = ["agentguard*"]
 
 [tool.setuptools.package-data]
-agentguard = ["web_static/**/*", "work/model/*"]
+agentguard = ["web_static/**/*", "work/model/*", "execution/dsh_steer.mjs"]

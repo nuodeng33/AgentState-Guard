@@ -9,6 +9,7 @@ import posixpath
 import re
 import threading
 from collections.abc import Callable
+from uuid import uuid4
 
 from agentguard.core.sanitizer import sanitize_text
 
@@ -633,7 +634,7 @@ class CodexProvider(ProviderClient):
                 self._turns[native_session_id] = turn_id
         return {"native_turn_id": turn_id, "status": {"inProgress": "running", "completed": "completed", "failed": "failed", "interrupted": "interrupted"}.get(turn.get("status"), "unknown")}
 
-    def steer_turn(self, native_session_id: str, expected_turn_id: str, text: str, *, timeout=10):
+    def steer_turn(self, native_session_id: str, expected_turn_id: str, text: str, *, timeout=10, request_id=None):
         """Only text can cross this boundary. Never start or resume a turn here."""
         with self._lock:
             if self.capabilities.get("steer") is not True:
@@ -724,8 +725,14 @@ class AcpProvider(ProviderClient):
                                                  "clientInfo": {"name": "agentstate_guard", "version": "0.9.0.dev0"}}, timeout=timeout)
         if result.get("protocolVersion") != 1:
             raise ProviderError("EXECUTION_ACP_VERSION_UNSUPPORTED")
+        version = _object(result.get("_meta")).get("asgSteering")
+        self._steering_version = version if type(version) is int else None
+        self._kimi_steering = (
+            _object(result.get("agentInfo")).get("name") == "Kimi Code CLI"
+            and _object(_object(result.get("_meta")).get("steering")).get("supported") is True
+        )
         capabilities = _object(result.get("agentCapabilities"))
-        if self.text_only and _object(result.get("agentInfo")).get("name") != "deepseek-harness-acp":
+        if self.provider == "DEEPSEEK_HARNESS" and _object(result.get("agentInfo")).get("name") != "deepseek-harness-acp":
             raise ProviderError("DSH_TEXT_PROFILE_UNVERIFIED")
         session_capabilities = _object(capabilities.get("sessionCapabilities"))
         self.capabilities = {"provider": self.provider, "protocol": "acp", "protocol_version": 1,
@@ -783,15 +790,18 @@ class AcpProvider(ProviderClient):
             raise ProviderError("EXECUTION_PROVIDER_SCOPE_MISMATCH")
         if not isinstance(text, str) or not text:
             raise ProviderError("EXECUTION_PROVIDER_INPUT_INVALID")
-        self._emit(_event("turn.started", {"status": "running"}, {"sessionId": native_session_id}))
-        result = self.rpc.request("session/prompt", {"sessionId": native_session_id, "prompt": [{"type": "text", "text": text}]}, timeout=timeout)
-        if self.text_only:
-            self.rpc.flush_events(timeout=timeout)
+        result, turn = self._prompt(native_session_id, text, timeout)
         stop_reason = result.get("stopReason")
         status = {"end_turn": "completed", "cancelled": "interrupted", "max_tokens": "failed", "max_turn_requests": "failed", "refusal": "failed"}.get(stop_reason, "unknown")
         payload = {"status": status, "stop_reason": stop_reason if stop_reason in {"end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"} else "unknown"}
-        self._emit(_event("turn.completed", payload, {"sessionId": native_session_id}))
-        return {"native_turn_id": None, **payload}
+        self._emit(_event("turn.completed", payload, {"sessionId": native_session_id, "turnId": turn}))
+        return {"native_turn_id": turn, **payload}
+
+    def _prompt(self, session_id, text, timeout):
+        self._emit(_event("turn.started", {"status": "running"}, {"sessionId": session_id}))
+        result = self.rpc.request("session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]}, timeout=timeout)
+        self.rpc.flush_events(timeout=timeout)
+        return result, None
 
     def cancel(self, native_session_id: str, native_turn_id=None) -> dict:
         self._session(native_session_id)
@@ -826,6 +836,182 @@ class DshTextProvider(AcpProvider):
         if not isinstance(rpc, DshTextProcess):
             raise ProviderError("DSH_TEXT_PROFILE_UNVERIFIED")
         super().__init__(rpc, on_event)
+        self._prompt_keys: dict[str, str] = {}
+        self._guidance: set[str] = set()
+        self._rejected: set[str] = set()
+        self._settled = threading.Condition(self._lock)
+        self._sending = self._uncertain = self._closing = False
+        self._awaiting_answer = False
+        self._last_answer = None
+        self._cancel_key = None
+
+    def initialize(self, timeout=30) -> dict:
+        super().initialize(timeout)
+        # Only a successful negotiation with the dedicated ASG transport can
+        # enable this. Older ACP hosts retain their original text-only path.
+        self.capabilities["steer"] = self._steering_version == 1
+        if self.capabilities["steer"]:
+            self.capabilities["steer_protocol"] = "DSH_NEXT_STEP"
+        return dict(self.capabilities)
+
+    def normalize(self, raw):
+        method = raw.get("method")
+        if not self.capabilities.get("steer") or method == "asg/protocolFailure":
+            return super().normalize(raw)
+        params = _object(raw.get("params"))
+        sid, turn = _native_id(params.get("sessionId")), _native_id(params.get("turnId"))
+        with self._lock:
+            if (not sid or not turn or sid not in self._prompt_keys
+                    or params.get("promptKey") != self._prompt_keys[sid]
+                    or params.get("threadId") is not None or "id" in raw):
+                return []
+            if method == "_asg/turn":
+                if sid in self._turns or not re.fullmatch(r"dsh:[1-9][0-9]{0,15}", turn):
+                    return []
+                # A cancellation racing ProviderClient's callback must see
+                # either the deferred key or this exact bound native turn.
+                self._turns[sid] = turn
+                if self._cancel_key == self._prompt_keys[sid]:
+                    self._notify_cancel(sid, turn, self._cancel_key)
+                return [_event("turn.started", {"status": "running"}, params)]
+            if self._turns.get(sid) != turn:
+                return []
+            if method == "_asg/claimed":
+                key = _native_id(params.get("requestId"))
+                if key not in self._guidance:
+                    if key in self._rejected:
+                        self._uncertain = True
+                    return []
+                self._guidance.remove(key)
+                self._awaiting_answer = True
+                events = []
+                if self._last_answer is not None:
+                    # The old answer can precede the steer in the ACP stream.
+                    # Reclassify it before any handoff, even if already saved.
+                    events.append(_event("message.phase", {
+                        "item_id": self._last_answer, "phase": "partial_answer",
+                    }, params))
+                    self._last_answer = None
+                events.append(_event("guidance.claimed", {"request_id": key}, params))
+                return events
+            if method != "session/update":
+                return []
+            events = super().normalize(raw)
+            for event in events:
+                if event["kind"] != "output.delta":
+                    continue
+                payload = event["payload"]
+                if params.get("asgDraft") is True:
+                    payload["phase"] = "partial_answer"
+                elif payload["text"].strip():
+                    self._last_answer = payload["item_id"]
+                    self._awaiting_answer = False
+            return events
+
+    def _prompt(self, session_id, text, timeout):
+        if not self.capabilities.get("steer"):
+            return super()._prompt(session_id, text, timeout)
+        key = str(uuid4())
+        with self._lock:
+            if self._prompt_keys:
+                raise ProviderError("SESSION_BUSY")
+            self._prompt_keys[session_id] = key
+        try:
+            result = self.rpc.request("session/prompt", {
+                "sessionId": session_id, "prompt": [{"type": "text", "text": text}],
+                "_meta": {"asgPrompt": key},
+            }, timeout=timeout)
+            self.rpc.flush_events(timeout=timeout)
+            meta = _object(result.get("_meta"))
+            with self._lock:
+                self._closing = True
+                turn = self._turns.get(session_id)
+                if not turn or meta.get("asgTurn") != turn or meta.get("asgPrompt") != key:
+                    raise ProtocolError("EXECUTION_PROVIDER_TURN_MISMATCH")
+                if result.get("stopReason") == "end_turn":
+                    # RPC replies bypass the event dispatcher. A late steer can
+                    # still be awaiting an explicit rejection on normal finish.
+                    unclaimed = meta.get("unclaimed")
+                    if (not self._settled.wait_for(lambda: not self._sending, timeout=min(10, timeout))
+                            or type(unclaimed) is not int or unclaimed != 0
+                            or self._guidance or self._uncertain or self._awaiting_answer):
+                        raise ProtocolError("STEER_UNCONFIRMED")
+            return result, turn
+        finally:
+            with self._lock:
+                self._prompt_keys.pop(session_id, None)
+                self._turns.pop(session_id, None)
+                self._guidance.clear()
+                self._rejected.clear()
+                self._sending = self._uncertain = self._closing = False
+                self._awaiting_answer = False
+                self._last_answer = self._cancel_key = None
+
+    def _notify_cancel(self, session_id, turn_id, prompt_key):
+        self.rpc.notify("session/cancel", {
+            "sessionId": session_id, "expectedTurnId": turn_id, "promptKey": prompt_key,
+        })
+
+    def cancel(self, native_session_id, native_turn_id=None):
+        if not self.capabilities.get("steer"):
+            return super().cancel(native_session_id, native_turn_id)
+        self._session(native_session_id)
+        with self._lock:
+            key = self._prompt_keys.get(native_session_id)
+            turn = self._turns.get(native_session_id)
+            if not key or self._closing or native_turn_id != turn:
+                raise ProviderError("EXECUTION_PROVIDER_TURN_MISMATCH")
+            if self._cancel_key != key:
+                self._cancel_key = key
+                # Before the first inbox claim, defer only on this prompt.
+                # The key is cleared unconditionally when the prompt exits.
+                if turn:
+                    self._notify_cancel(native_session_id, turn, key)
+            return {"native_turn_id": turn, "status": "cancel_requested"}
+
+    def steer_turn(self, native_session_id, expected_turn_id, text, *, request_id, timeout=10):
+        with self._lock:
+            if not self.capabilities.get("steer"):
+                raise ProviderError("STEER_UNSUPPORTED")
+            key = self._prompt_keys.get(native_session_id)
+            if (not key or self._closing or self._sending or self._uncertain or self._cancel_key
+                    or not _native_id(expected_turn_id)
+                    or self._turns.get(native_session_id) != expected_turn_id
+                    or not self._session(native_session_id)["read_only"]
+                    or not self.rpc.alive or self._pending or not _native_id(request_id)):
+                raise ProviderError("STEER_TARGET_CHANGED")
+            if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+                raise ProviderError("STEER_INPUT_INVALID")
+            self._guidance.add(request_id)
+            self._sending = True
+        # The bridge checks both the DSH turn number and this prompt's unique
+        # key. An idle or already closed turn cannot turn into a follow-up.
+        outcome = None
+        try:
+            reply = _object(self.rpc.request("_asg/steer", {
+                "sessionId": native_session_id, "expectedTurnId": expected_turn_id,
+                "requestId": request_id, "promptKey": key, "text": text,
+            }, timeout=timeout))
+            if reply.get("outcome") == "rejected":
+                outcome = "rejected"
+                raise ProviderError("STEER_TARGET_CHANGED")
+            if (reply.get("outcome") != "injected" or reply.get("sessionId") != native_session_id
+                    or reply.get("turnId") != expected_turn_id or reply.get("promptKey") != key
+                    or reply.get("requestId") != request_id):
+                raise ProtocolError("STEER_UNCONFIRMED")
+            outcome = "injected"
+        finally:
+            with self._lock:
+                if self._prompt_keys.get(native_session_id) == key:
+                    if outcome == "rejected":
+                        if request_id not in self._guidance:
+                            self._uncertain = True
+                        self._guidance.discard(request_id)
+                        self._rejected.add(request_id)
+                    elif outcome is None:
+                        self._uncertain = True
+                    self._sending = False
+                    self._settled.notify_all()
 
 
 def provider_client(provider: str, rpc: RpcProcess, on_event=None, *, scope_verified=False, scope_proof=None) -> ProviderClient:

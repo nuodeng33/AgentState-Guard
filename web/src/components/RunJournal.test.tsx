@@ -87,6 +87,9 @@ describe('public execution records',()=>{
     const assessment=JSON.stringify({decision:'PASS',title:'Timing',feedback:'Both captions checked.',result:'Delivers both files.'});
     const review=journalRows([text(1,assessment,'draft','commentary'),text(2,assessment,'result','final_answer')],true,'REVIEW');
     expect(review[0].caption).toBe('公开汇报');
+    const draft=journalRows([text(1,assessment,'before','partial_answer')],true,'REVIEW')[0];
+    expect(draft).toMatchObject({caption:'复核草稿 · 未用于验收',text:'Both captions checked.',detail:assessment});
+    expect(draft.tone).toBeUndefined();
     expect(review[1]).toMatchObject({caption:'带队人复核 · 建议通过',text:'Both captions checked.',detail:'Delivers both files.'});
     expect(journalRows([text(1,JSON.stringify({assignments:[{agent:'A3',title:'Check',instruction:'Check the note.'}]}))],true,'PLAN')[0])
       .toMatchObject({caption:'带队人分工',text:'A3 · Check',detail:'A3 · Check the note.'});

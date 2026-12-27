@@ -2,11 +2,20 @@
 
 Local-first environment state guard for AI development environments.
 
+## 2026-12-27 · DSH 本轮引导与 Kimi 文本复核
+
+[Windows x64 构建](https://github.com/nuodeng33/AgentState-Guard/actions/workflows/desktop-windows.yml?query=branch%3Amain+is%3Asuccess) · [支持范围与接入步骤](docs/AGENT_GUIDANCE_20261227.md) · [验收记录](docs/verification/AGENT_GUIDANCE_20261227.json)
+
+- **临时补充要求**　在进行中的阶段点「查看进度 → 引导当前任务」。核对成员和会话尾号，输入变更后点「发送引导」。也可以从下一轮的输入框旁点「去引导本轮」。
+- **DSH 带队**　已验证的 Windows DeepSeek Harness 会先完成当前步骤，再在同一轮读取引导。协作记录将分工草稿、复核草稿和正式决定分开，点「查看原文」能回到对应记录。
+- **Kimi 单独复核**　可选用已核验的 Linux 或 WSL 文本会话。创建前确认模型和接口，客户端可能重新生成当前答复。默认关闭，不接管个人登录。
+- **核对结果**　「已接收」只说明消息送达。回执丢失时用「核对回执」，不用重发。最后检查新汇报、交接和成果。
+
 ## 2026-12-27 · 中途引导、进度更新与按次回滚
 
 [最新 Windows x64 构建](https://github.com/nuodeng33/AgentState-Guard/actions/workflows/desktop-windows.yml?query=branch%3Amain+is%3Asuccess) · [操作说明与边界](docs/WORK_TIMELINE_20261227.md#中途引导) · [实测记录](docs/verification/WORK_GUIDANCE_20261227.json)
 
-- **临时改要求**　在运行中的阶段点「查看进度 → 引导当前任务」。支持的 Codex 能在原回合接收补充要求。可回到「协作记录」查看原文和回执。DSH 暂不支持中途引导。
+- **临时改要求**　在运行中的阶段点「查看进度 → 引导当前任务」。支持的 Codex 能在原回合接收补充要求。可回到「协作记录」查看原文和回执。DSH 的接入条件见上方更新。
 - **跟进协作**　执行详情跟随事件更新。打开的协作记录在运行期间约每秒检查一次新消息。断线时保留已读内容，消息未确认时可以核对回执。
 - **撤回文件改动**　在「执行详情 → 查看改动与回滚」核对目录、时间和差异，勾选文件后先预览再确认。默认保留已有文件的当前权限。检测到后续改动时停止覆盖。已成功的恢复操作也能预览撤销。
 
@@ -150,7 +159,7 @@ agentguard ui
 - **Web UI**: Serves on **127.0.0.1 only** by default. Remote access requires explicit `--allow-remote` flag.
 - **Not recommended for public network exposure.** V1 transport is loopback-only; `--allow-remote` is an explicit diagnostic override outside the product network model.
 - **File monitoring**: Requires explicitly registered protection scopes. Sampling can miss short-lived changes; excluded/sensitive content and expired history may be non-restorable.
-- **Managed execution**: Docker Codex sandbox restrictions, unverified Kimi directory enforcement and unverified WSL execution remain explicit limitations. They do not disable separately supported discovery or file protection.
+- **Managed execution**: Docker Codex sandbox restrictions, unsupported Kimi project access and unverified WSL execution remain explicit limitations. They do not disable separately supported discovery or file protection.
 
 ## License
 Apache 2.0

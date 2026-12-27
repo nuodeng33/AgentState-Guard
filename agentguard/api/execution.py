@@ -30,6 +30,7 @@ from agentguard.execution.models import (
     WorkSharing,
 )
 from agentguard.execution.service import TERMINAL
+from agentguard.execution.steering import advertises_guidance
 from agentguard.work.delivery import (
     AcceptSubmission,
     CreateSubmission,
@@ -56,8 +57,7 @@ def execution_router(runtime, planner=lambda: None):
             if method in {'sessions', 'session'}:
                 for row in result['items'] if method == 'sessions' else [result]:
                     capabilities = row['capabilities']
-                    capabilities['steer'] = (row['provider'] == 'CODEX' and row['state'] == 'READY'
-                                             and capabilities.get('steer') is True)
+                    capabilities['steer'] = row['state'] == 'READY' and advertises_guidance(row, capabilities)
             if write:
                 runtime.notify()
             return result

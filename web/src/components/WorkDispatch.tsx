@@ -44,7 +44,7 @@ const protectedRow = (row: Assignment) => Boolean(row.command || row.run || row.
 const sessionName = (item: WorkSession, source?: string) => (item.nickname || item.provider) + ' · ' + (source || item.source_id) + ' · ' + (item.native_session_id || item.id).slice(-8);
 export type Participant = { id:string; task_id:string|null; name:string; desktop?:AgentDesktop; suffix?:string };
 function memberLabel(item:WorkSession, names:Record<string,string>) {
-  const provider = item.provider === 'CODEX' ? 'Codex' : item.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : item.provider;
+  const provider = item.provider === 'CODEX' ? 'Codex' : item.provider === 'DEEPSEEK_HARNESS' ? 'DSH' : item.provider==='KIMI_CODE' ? 'Kimi Code' : item.provider;
   const environment = item.source_id === 'local' && /^[a-z]:/i.test(item.scope_root || '')
     ? 'Windows' : names[item.source_id] || item.source_id;
   return item.nickname || environment + ' ' + provider;
@@ -66,7 +66,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   onCreate, onAgents, onManageSessions, onOpenRun, onRevision, onNewTask, onParticipants, opener, activity }: {
   client: ApiClient; workId: string; version: number; revision: number; drafts: DispatchDrafts;
   tasks: StageTask[]; artifacts: { id: string; title: string; version: number }[];
-  visible: boolean; onCreate: (taskId?: string, fromSession?: WorkSession, forTeam?: boolean) => void; onAgents: () => void;
+  visible: boolean; onCreate: (taskId?: string, fromSession?: WorkSession, forTeam?: boolean, forPlan?:boolean) => void; onAgents: () => void;
   requirement?: string; onOpenArtifact?: (id:string,version:number)=>void; teamOpener?:number; revealPlan?:boolean;
   onTeamChange?: (workId:string,team:WorkTeam|null)=>void;
   onOpenRun: (target: ExecutionTarget) => void; onRevision: (revision: number) => void;
@@ -88,7 +88,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
   };
   const published = useRef('');
   const memberAccess = (item:WorkSession) => item.desktop ? desktopAccess(item.desktop,zh)
-    : item.provider==='DEEPSEEK_HARNESS' ? l('Text review only','仅文本复核')
+    : item.provider==='DEEPSEEK_HARNESS' || item.provider==='KIMI_CODE' ? l('Text review only','仅文本复核')
     : item.read_only ? l('Read only','只读') : l('Scoped write','范围内写入');
   const displayRecipient = (item:WorkSession) => sessionName(item, sourceNames[item.source_id]);
   const [more, setMore] = useState(false); const [page, setPage] = useState(0);
@@ -431,7 +431,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
     {more && <button type="button" disabled={catalogState==='loading'} onClick={()=>setPage(n=>n+1)}>{l('More sessions','更多会话')}</button>}
     <div hidden={teamOpen || reserved.length>0}>
     <WorkStagePlan key={workId} client={client} workId={workId} version={version} revision={revision} visible={visible && !teamOpen && !reserved.length} sharing={sharing} reveal={revealPlan}
-      tasks={tasks} sessions={sessions} sessionLabel={participantName} activity={activity} onOpenRun={onOpenRun} onRevision={onRevision} onNewTask={onNewTask} onAddAgent={onCreate}/>
+      tasks={tasks} sessions={sessions} sessionLabel={participantName} activity={activity} onOpenRun={onOpenRun} onRevision={onRevision} onNewTask={onNewTask} onAddAgent={id=>onCreate(id,undefined,false,true)}/>
     </div>
     <div className="dispatch-options">
       {!teamOpen && ready.length>1 && <button type="button" aria-expanded={customizing} disabled={busy||fixed} onClick={()=>setCustomizing(!customizing)}>{l('Individual instructions','分别写分工')}</button>}
@@ -439,7 +439,7 @@ export default function WorkDispatch({ client, workId, version, revision, drafts
       {finished.length>0 && <details className="dispatch-recent"><summary>{l('Recent execution results','最近执行结果')} · {finished.length}</summary>
         <ul className="dispatch-activity">{finished.map(activityButton)}</ul></details>}
       <details><summary>{l('Connections and sharing','接入与共享')}</summary>
-        {sessions.some(s=>s.status==='DISCONNECTED' && !canDispatch(s)) && <button type="button" onClick={onManageSessions}>{l('Reconnect a session','重连已有会话')}</button>}
+        {sessions.some(s=>s.provider!=='KIMI_CODE' && s.status==='DISCONNECTED' && !canDispatch(s)) && <button type="button" onClick={onManageSessions}>{l('Reconnect a session','重连已有会话')}</button>}
         <button type="button" className="desk-add" onClick={onAgents}>{l('Link an observed agent','关联已发现的 Agent')}</button>
         <label><input type="checkbox" checked={sharing===true} disabled={sharing===null||busy||fixed||grantBusy} onChange={()=>void grant()}/>{l('Automatically send relevant excerpts and progress from this work to its agents','允许自动向执行者发送此工作的相关资料与进度')}</label>
         <small>{l('The local vector index belongs to this work. Turning sharing off clears the index and keeps the original material.',

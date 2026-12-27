@@ -15,6 +15,7 @@ export type TimelineItem = {
   id: string; at: string; kind: typeof kinds[number]; state: typeof states[number];
   from: string | null; to: string | null; task_id: string | null; task_title: string | null;
   team_id: string | null; round: number | null; text: string; truncated: boolean; reason_code: string | null;
+  draft_role?: 'PLAN' | 'REVIEW';
   origin: TimelineLink | null; destination: TimelineLink | null; artifact_id: string | null; version: number | null;
 };
 export type TimelinePage = {
@@ -54,6 +55,8 @@ export function readTimeline(data: TimelinePage, workId: string, member: string,
         row.from !== null && !members.has(row.from) || row.to !== null && !members.has(row.to) ||
         member && row.from !== member && row.to !== member ||
         !optional(row.task_id) || !optional(row.task_title) || !optional(row.team_id) || !positive(row.round) ||
+        row.draft_role !== undefined && (row.kind !== 'PROGRESS' || !row.team_id ||
+          !['PLAN','REVIEW'].includes(row.draft_role)) ||
         typeof row.text !== 'string' || typeof row.truncated !== 'boolean' || !optional(row.reason_code) ||
         !link(row.origin, row.kind === 'RESPONSE' || row.kind==='GUIDANCE' ? row.to : row.from) ||
         !link(row.destination, row.to) || !positive(row.version) ||

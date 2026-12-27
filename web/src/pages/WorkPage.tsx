@@ -1063,7 +1063,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
             tasks={work.tasks} artifacts={work.artifacts} visible={visible && !sessionPanel && !agentPanel && !restOpen && !deliveryPanel && !recoveryPanel && !form && !active}
             drafts={dispatchDrafts.current} opener={dispatchObject?.workId === work.id ? dispatchObject : null}
             onOpenRun={openSessions} onAgents={() => openAgents()} onManageSessions={()=>openSessions()} activity={workActivity?.id===work.id?workActivity.items:[]}
-            onCreate={(taskId,fromSession,forTeam) => { setSessionSetup({ workId:work.id, taskId, forTeam, applicationId:fromSession?.application_id,
+            onCreate={(taskId,fromSession,forTeam,forPlan) => { setSessionSetup({ workId:work.id, taskId, forTeam, forPlan, applicationId:fromSession?.application_id,
               storeId:fromSession?.store_id, scopeId:fromSession?.scope_id }); openSessions(undefined, document.activeElement as HTMLElement); }}
             onRevision={revision => { const current=workRef.current; if(current?.id===work.id && current.revision<revision) void refreshDeliveryWork(work.id); }} />}
           previewArtifact={(artifact, mode) => <CardContent client={client} work={work} reading={false} compactPreview excerpt={mode === 'excerpt'}

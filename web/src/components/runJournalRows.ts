@@ -237,7 +237,14 @@ export function journalRows(events:RunEvent[],zh:boolean,role?:string):RunRow[] 
       }
       const text=publicText(parts.join(''));
       if(!text.trim())continue;
-      const report=(!phase || phase==='final_answer') ? teamReport(text,role,zh) : undefined;
+      const draft=phase==='partial_answer' && (role==='PLAN' || role==='REVIEW');
+      const report=(!phase || phase==='final_answer' || draft) ? teamReport(text,role,zh) : undefined;
+      if(draft){
+        const label=role==='PLAN' ? (zh?'分工草稿 · 未派发':'Assignment draft · Not dispatched')
+          : (zh?'复核草稿 · 未用于验收':'Review draft · Not used for acceptance');
+        rows.push({...identity,group:'report',caption:label,text:report?.text || text,detail:report ? text : undefined});
+        continue;
+      }
       rows.push({...identity,group:'report',tone:phase==='final_answer'?'result':undefined,
         caption:phase ? stages[phase][i] : (zh?'执行输出':'Execution output'),text,...report});
       continue;
@@ -248,6 +255,8 @@ export function journalRows(events:RunEvent[],zh:boolean,role?:string):RunRow[] 
       else if(p.kind==='message.phase' && isPhase(p.phase)) rows.push({...identity,group:'receipt',
         caption:(zh?'消息标记':'Message phase')+' · '+stages[p.phase][i]});
       else if(p.kind==='turn.started')rows.push({...identity,group:'receipt',caption:zh?'成员已开始执行':'Agent turn started'});
+      else if(p.kind==='guidance.claimed')rows.push({...identity,group:'receipt',
+        caption:zh?'DSH 已在本轮下一步读取引导':'DSH picked up guidance in this turn'});
       continue;
     }
     if(kind==='TOOL' || kind==='DESKTOP' || kind==='FILE_CHANGE' || kind==='APPROVAL' || kind==='QUESTION'){

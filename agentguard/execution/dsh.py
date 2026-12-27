@@ -124,13 +124,16 @@ def _prepare(entry, home, persistence):
     text = ''.join(f'- id: {key}\n  disabled: true\n' for key in rows if key not in _ALLOWED)
     text += ('- id: credentials\n  disabled: false\n  config:\n    watch: false\n    path: ' +
              json.dumps(str(credentials)) + '\n- id: session-persistence-jsonl\n  config:\n    root: ' +
-             json.dumps(str(persistence)) + '\n- id: acp\n  config:\n    provider: deepseek-account\n    model: deepseek-v4-flash\n')
+             json.dumps(str(persistence)) + '\n- id: acp\n  disabled: true\n  config:\n    provider: deepseek-account\n    model: deepseek-v4-flash\n')
     patch.write_text(text, encoding='utf-8')
     argv.extend(['--patch', str(patch)])
     merged = _config(argv, env, home)
-    if rows.keys() != merged.keys() or {key for key, active in merged.items() if active} != _ALLOWED:
+    # The dedicated bridge mounts the same bundled ACP implementation with its
+    # programmatic stream. The ordinary stdio mount must be off, all tools stay off.
+    if rows.keys() != merged.keys() or {key for key, active in merged.items() if active} != _ALLOWED - {'acp'}:
         raise _error()
-    return argv, env
+    bridge = Path(__file__).with_name('dsh_steer.mjs').resolve(strict=True)
+    return [argv[0], '--expose-internals', str(bridge), str(patch)], env
 
 
 class DshTextProcess(RpcProcess):

@@ -95,9 +95,9 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         return event_id
 
     def validate_selection(self, application_id, store_id, scope_id, *, expected=None):
-        application = self.conn.execute('SELECT source_id,path,metadata_json FROM discovery_applications WHERE id=?',
+        application = self.conn.execute('SELECT source_id,path,metadata_json,registered FROM discovery_applications WHERE id=?',
                                         (application_id,)).fetchone()
-        from . import dsh
+        from . import dsh, kimi
 
         if not application:
             raise WorkError('EXECUTION_SELECTION_NOT_FOUND', 404)
@@ -105,7 +105,14 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         self.catalog._source(source_id)
         metadata = json.loads(application[2])
         provider = metadata.get('provider')
-        if provider == dsh.PROVIDER:
+        if provider == kimi.PROVIDER and store_id == kimi.STORE:
+            if (not application[3] or metadata.get('version') != '2.11.1'
+                    or metadata.get('entry_path') != application[1]):
+                raise WorkError(kimi.UNVERIFIED, 422)
+            connection = kimi.profile(self.domains.kimi_source(source_id), application[1],
+                                      expected=expected['store'] if expected else None)
+            store_identity, store_path = connection['identity'], kimi.STORE
+        elif provider == dsh.PROVIDER:
             if source_id != 'local' or store_id != dsh.STORE:
                 raise WorkError('DSH_ASG_STORE_REQUIRED', 422)
             try:
@@ -150,10 +157,17 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         if previous is not None:
             return previous
         selected = self.validate_selection(command.application_id, command.store_id, command.scope_id)
+        from . import kimi
+        if selected['provider'] == kimi.PROVIDER and (
+                command.store_id != kimi.STORE or not command.read_only or command.mode != 'NEW'
+                or command.binding_id is not None):
+            raise WorkError('KIMI_TEXT_REVIEW_ONLY', 422)
+        if command.kimi_profile_id != (selected['identity']['store'] if selected['provider'] == kimi.PROVIDER else None):
+            raise WorkError('KIMI_TEXT_PROFILE_UNVERIFIED', 422)
         from .desktop_policy import validate as validate_desktop
         desktop = validate_desktop(command.desktop,selected,read_only=command.read_only,mode=command.mode)
         if command.defer_start and (command.mode != 'NEW' or command.task_id or
-                                    selected['provider'] not in {'CODEX', 'DEEPSEEK_HARNESS'}):
+                                    selected['provider'] not in {'CODEX', 'DEEPSEEK_HARNESS', 'KIMI_CODE'}):
             raise WorkError('DEFERRED_SESSION_REQUIRES_NEW_MEMBER', 422)
         if selected['provider'] == 'DEEPSEEK_HARNESS' and (
                 not command.read_only or command.mode != 'NEW' or command.binding_id is not None):
@@ -226,6 +240,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         if row['state'] == 'READY' and capabilities.get('send'):
             return {'state': 'READY'}
         unavailable = {'state': 'UNAVAILABLE', 'reason_code': row['reason_code']}
+        if row['provider'] == 'KIMI_CODE' and row['native_session_id'] and row['state'] == 'DISCONNECTED':
+            return {**unavailable, 'reason_code': 'KIMI_REVIEW_NO_RESUME'}
         if row['state'] != 'DISCONNECTED':
             return unavailable
         identity = json.loads(row['identity_json'])
@@ -335,6 +351,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         row = self.one('work_sessions', session_id, work_id)
         if row['state'] not in {'DISCONNECTED', 'UNAVAILABLE', 'UNCERTAIN'} or row['state'] == 'UNCERTAIN' and not row['native_session_id']:
             raise WorkError('SESSION_RECONCILIATION_REQUIRED')
+        if row['provider'] == 'KIMI_CODE':
+            raise WorkError('KIMI_REVIEW_NO_RESUME')
         selected = self.validate_selection(row['application_id'], row['store_id'], row['scope_id'])
         old = json.loads(row['identity_json'])
         old['binding']['epoch'] = selected['identity']['binding']['epoch']
@@ -638,7 +656,7 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         row = self.one('work_runs', run_id)
         if size > MAX_EVENT:
             raise WorkError('EXECUTION_EVENT_TOO_LARGE', 422)
-        progress = event_type == 'STATUS' and payload.get('kind') in {'message.phase', 'plan.updated'}
+        progress = event_type == 'STATUS' and payload.get('kind') in {'message.phase', 'plan.updated', 'guidance.claimed'}
         if (progress or event_type in {'TEXT', 'TOOL', 'HISTORY'}) and row['journal_bytes'] + size > RUN_BUDGET - CONTROL_RESERVE:
             if row['output_truncated']:
                 return None
@@ -717,6 +735,13 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
 
     def _run_public(self, row, view):
         row['run_id'] = row['id']
+        if row['state']=='RUNNING' and row['dispatch_state']=='ACCEPTED' and not row['native_turn_id']:
+            # Kimi ACP binds a running prompt and has no native turn identifier.
+            row['steer_ready'] = self.conn.execute("""
+                SELECT 1 FROM work_sessions WHERE id=? AND generation=? AND state='READY'
+                AND provider='KIMI_CODE' AND read_only=1 AND store_id='ASG_KIMI_TEXT_REVIEW'
+                AND json_extract(capabilities_json,'$.steer_protocol')='KIMI_ACP'
+                AND json_extract(capabilities_json,'$.steer')=1""", (row['session_id'], row['generation'])).fetchone() is not None
         row['result'] = json.loads(row.pop('result_json'))
         row['file_result'] = json.loads(row.pop('file_result_json'))
         if row['reason_code'] == 'RUN_HANDOFF_CONFIRMED' and 'scope_id' not in row['file_result']:

@@ -16,6 +16,7 @@ const fixture = () => {
     return {run_id:'run-'+id,session_id:id,revision:5};
   });
   const client={get:vi.fn(async (path:string)=>{
+    if(path.endsWith('/team'))return {team:null,work_revision:1};
     if(path.endsWith('/context-sharing')) return {enabled:true};
     if(path.includes('/discovery/sources'))return {items:sessions.map(s=>({label:s.id,source_id:s.source_id}))};
     return {items:sessions,has_more:false};
@@ -27,6 +28,25 @@ const fixture = () => {
 };
 afterEach(cleanup);
 describe('Work dispatch',()=>{
+  it('allows a live Kimi text reviewer to receive a manual assignment and excludes it from team selections',async()=>{
+    const {props,post,sessions}=fixture();
+    Object.assign(sessions[1],{provider:'KIMI_CODE',nickname:'Kimi review',task_id:null,
+      store_id:'ASG_KIMI_TEXT_REVIEW',capabilities:{send:true,write:false,scope_enforcement:'NO_TOOLS'},
+      dispatch_readiness:{state:'READY',source_kind:'WSL'}});
+    render(<WorkDispatch {...props}/>);
+    fireEvent.click(await screen.findByRole('button',{name:/Assign to Kimi review/}));
+    fireEvent.change(screen.getByLabelText('Work instruction'),{target:{value:'Check the announcement'}});
+    fireEvent.click(screen.getByRole('button',{name:'Review instruction'}));
+    expect(screen.getByText('Text review only · /workspace/a')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Confirm dispatch'}));
+    await waitFor(()=>expect(post).toHaveBeenCalledWith('/api/v1/works/w/sessions/ubuntu/dispatch',
+      expect.objectContaining({input:'Check the announcement'})));
+    fireEvent.click(screen.getByRole('button',{name:'Autonomous team'}));
+    await screen.findByLabelText('Acceptance criteria');
+    expect(screen.queryByRole('checkbox',{name:/Kimi review/})).toBeNull();
+    expect(post).toHaveBeenCalledOnce();
+  });
+
   it('refreshes an archived participant on the visible desk without losing the written instruction',async()=>{
     vi.useFakeTimers();
     try{

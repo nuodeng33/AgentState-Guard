@@ -31,7 +31,7 @@ export default function TeamBrief({ client, workId, version, revision, sharing, 
   draft, previous, onEdit, onStart, onAdd, disabled, ready, expanded }: Props) {
   const zh = useI18n().locale === 'zh-CN';
   const [review, setReview] = useState<{ signature:string; files?:TeamFileRule[]; failed?:boolean } | null>(null);
-  const members = sessions.filter(s => s.work_id === workId && s.status !== 'ARCHIVED');
+  const members = sessions.filter(s => s.work_id === workId && s.status !== 'ARCHIVED' && s.provider!=='KIMI_CODE');
   const candidates = members.filter(s => !s.task_id);
   const taskMembers = members.filter(s => s.task_id && canDispatch(s));
   const selected = draft.session_ids.flatMap(id => candidates.filter(s => s.id === id));

@@ -213,6 +213,18 @@ describe('Work timeline projection',()=>{
 });
 
 describe('Collaboration history',()=>{
+  it('labels draft roles supplied by the team and never infers them from the message',async()=>{
+    const message={kind:'PROGRESS',state:'RECORDED',to:null,destination:null,text:'{"decision":"PASS"}'} as const;
+    const page=records({...message,draft_role:'REVIEW'},{...message,draft_role:'PLAN'},message);
+    const {onOpenRun}=fixture(vi.fn(async()=>page));
+    expect(await screen.findByText('Review draft')).toBeTruthy();
+    expect(screen.getByText('Assignment draft')).toBeTruthy();
+    expect(screen.getAllByText(message.text)).toHaveLength(1);
+    fireEvent.click(screen.getAllByRole('button',{name:/Source event/})[0]);
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+    expect(()=>readTimeline(records({draft_role:'PLAN'}),'work','')).toThrow();
+  });
+
   it('shows member suffixes and opens the exact source, recipient and saved version',async()=>{
     const get=vi.fn(async (_path:string)=>records(
       {kind:'DELIVERY',artifact_id:'a',version:3,to:null,state:'COMPLETED',destination:null,text:'Final notice'},
