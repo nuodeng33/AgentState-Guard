@@ -638,7 +638,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         row = self.one('work_runs', run_id)
         if size > MAX_EVENT:
             raise WorkError('EXECUTION_EVENT_TOO_LARGE', 422)
-        if event_type in {'TEXT', 'TOOL', 'HISTORY'} and row['journal_bytes'] + size > RUN_BUDGET - CONTROL_RESERVE:
+        progress = event_type == 'STATUS' and payload.get('kind') in {'message.phase', 'plan.updated'}
+        if (progress or event_type in {'TEXT', 'TOOL', 'HISTORY'}) and row['journal_bytes'] + size > RUN_BUDGET - CONTROL_RESERVE:
             if row['output_truncated']:
                 return None
             event_type, payload = 'OUTPUT_TRUNCATED', {'reason_code': 'EXECUTION_OUTPUT_LIMIT'}
@@ -660,6 +661,15 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
                            'recorded_at': r[4], 'action_ref': r[5], 'response_to': r[6]} for r in rows[:limit]],
                 'has_more': len(rows) > limit, 'last_seq': run['last_seq'], 'history_status': run['history_status'],
                 'state': run['state'], 'output_truncated': bool(run['output_truncated'])}
+
+    def timeline(self, work_id, session_id, before, limit, transfers_only=False):
+        from .timeline import timeline
+
+        with self.db.transaction(immediate=False) as conn:
+            self.work._work(conn, work_id)
+            if session_id:
+                self.one('work_sessions', session_id, work_id)
+            return timeline(conn, work_id, session_id, before, limit, transfers_only)
 
     def execution_summary(self, work_id, limit=20):
         """Work-wide attention without loading prompts, output or provider metadata."""
@@ -784,6 +794,7 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
                 UNION SELECT run_id FROM work_stage_completions WHERE run_id IS NOT NULL)''',
             (cutoff,)).fetchall()
         for run_id, in candidates:
-            conn.execute("DELETE FROM work_run_events WHERE run_id=? AND type IN ('INPUT','TEXT','TOOL','HISTORY')", (run_id,))
+            conn.execute("""DELETE FROM work_run_events WHERE run_id=? AND (type IN ('INPUT','TEXT','TOOL','HISTORY')
+                         OR (type='STATUS' AND json_extract(payload_json,'$.kind') IN ('plan.updated','message.phase')))""", (run_id,))
             conn.execute("UPDATE work_runs SET history_status='SUMMARY_ONLY',input_json='{}',journal_bytes=1024+(SELECT COALESCE(SUM(length(CAST(payload_json AS BLOB))+256),0) FROM work_run_events WHERE run_id=?) WHERE id=?", (run_id, run_id))
             conn.execute("DELETE FROM protection_version_dependencies WHERE owner_kind='run' AND owner_id=?", (run_id,))

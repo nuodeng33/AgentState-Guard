@@ -7,6 +7,7 @@ import {
 } from '../api/execution';
 import type { DiscoveryApplication, DiscoveryPage, DiscoverySession, DiscoverySessionStore, DiscoverySessionsPage } from '../api/types';
 import { useI18n } from '../i18n/I18nProvider';
+import { formatDateTime } from '../i18n/format';
 import './WorkSessions.css';
 import ProtectionScopeManager from './ProtectionScopeManager';
 import ProjectConnectionCatalog from './ProjectConnectionCatalog';
@@ -22,7 +23,9 @@ import type { ExecutionTarget } from './WorkExecutionStatus';
 import { teamInProgress, type WorkTeam } from '../api/team';
 import WorkRunRecovery from './WorkRunRecovery';
 import AgentDesktopSetup from './AgentDesktopSetup';
-import AgentDesktopView, { desktopEvent } from './AgentDesktopView';
+import AgentDesktopView from './AgentDesktopView';
+import RunJournal from './RunJournal';
+import { appendRunEvent, historyLimit, publicText, readRunWindow, runSummary, type RunHistory } from './runJournalRows';
 import CodexThreadActions from './CodexThreadActions';
 import { desktopAccess, desktopFailure, desktopIssue, desktopLabel, type AgentDesktop } from '../api/agentDesktop';
 
@@ -54,7 +57,6 @@ type Props = {
 };
 
 export type WorkRunOutput = { sessionId: string; run: ExecutionRun; events: RunEvent[]; omitted: number };
-type EventHistory = { after: number; events: RunEvent[]; omitted: number };
 type CreateDraft = { application_id: string; store_id: string; scope_id: string; task_id: string; nickname: string; defer_start: boolean;
   desktop?: AgentDesktop;
   mode: 'NEW' | 'CONTINUE'; binding_id: string; read_only: boolean; control_consent: boolean };
@@ -68,28 +70,6 @@ const eventText = (event: { payload: Record<string, unknown> }) =>
     typeof event.payload.question === 'string' ? event.payload.question :
       typeof event.payload.summary === 'string' ? event.payload.summary :
         typeof event.payload.title === 'string' ? event.payload.title : '';
-const visibleEventKinds = new Set(['TEXT', 'MESSAGE', 'TOOL', 'APPROVAL', 'QUESTION', 'STATUS', 'FILE_CHANGE', 'OUTPUT_TRUNCATED', 'ERROR','DESKTOP']);
-
-function outputRows(events: RunEvent[], eventBody: (event: RunEvent) => string) {
-  const rows: { start: number; end: number; kind: string; body: string; itemId: string | number | null }[] = [];
-  for (const event of events) {
-    if (!visibleEventKinds.has(event.kind)) continue;
-    const body = eventBody(event);
-    if (!body) continue;
-    const id = event.payload.item_id;
-    const itemId = event.kind === 'TEXT' && typeof event.payload.text === 'string' &&
-      ((typeof id === 'string' && id.trim() !== '') || (typeof id === 'number' && Number.isSafeInteger(id))) ? id : null;
-    const previous = rows[rows.length - 1];
-    if (itemId !== null && previous?.itemId === itemId && previous.end + 1 === event.seq) {
-      previous.body += body;
-      previous.end = event.seq;
-    } else {
-      rows.push({ start: event.seq, end: event.seq, kind: event.kind, body, itemId });
-    }
-  }
-  return rows;
-}
-
 function questionsFor(payload: Record<string, unknown>): Question[] {
   if (!Array.isArray(payload.questions)) return [];
   return payload.questions.filter((item): item is Question => Boolean(item && typeof item === 'object' &&
@@ -107,8 +87,9 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const teamReserved = !!session && teamInProgress(team) && team.session_ids.includes(session.id);
   const [runs, setRuns] = useState<ExecutionRun[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
+  const [journalTarget,setJournalTarget]=useState<ExecutionTarget|null>(null);
   const [run, setRun] = useState<ExecutionRun | null>(null);
-  const [history, setHistory] = useState<EventHistory>({ after: 0, events: [], omitted: 0 });
+  const [history, setHistory] = useState<RunHistory>({ after: 0, events: [], omitted: 0 });
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false); const busyRef = useRef(false);
   const [waking, setWaking] = useState<{sessionId: string; kind: WakeKind} | null>(null);
@@ -151,7 +132,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const root = useRef<HTMLElement>(null); const live = useRef(true);
   const loadSequence = useRef(0); const diffSequence = useRef(0);
   const changesSequence = useRef(0);
-  const histories = useRef(new Map<string, EventHistory>());
+  const histories = useRef(new Map<string, RunHistory>());
   const revealedRun = useRef<string | null>(null);
   const revealedAction = useRef<string | null>(null);
   const openedTarget = useRef<ExecutionTarget | null>(null);
@@ -167,6 +148,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const safeError = (err: unknown) => {
     const reason = err instanceof ApiActionError || err instanceof ApiRequestError ? displayCode(err.reasonCode) : '';
     if (reason === 'TEAM_MEMBER_RESERVED') return dispatchFailure(reason,zh);
+    if (reason === 'SESSION_REVISION_CONFLICT')
+      return label('The session changed. Reload it and check the member before trying again.', '会话状态已变化。请用右上角的刷新按钮更新记录，核对成员后再操作。');
     const desktopMessage=desktopFailure(reason,zh);
     if (desktopMessage) return desktopMessage;
     return `${label('The action was not confirmed. Retry the same action.', '操作尚未确认，可重试同一操作。')}${reason ? ` ${reason}` : ''}`;
@@ -182,41 +165,31 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     CANCELLING: label('Stopping', '正在停止'), COMPLETED: label('Execution ended', '执行已结束'),
     FAILED: label('Failed', '执行失败'), CANCELLED: label('Stopped', '已停止'), UNCERTAIN: label('State unknown', '状态待确认'),
   }[status] ?? label('State unknown', '状态待确认'));
-  const eventBody = (event: RunEvent) => {
-    if (event.kind==='DESKTOP') return desktopEvent(event.payload,zh);
-    const text = eventText(event); if (text) return text;
-    const tool = ({ commandExecution: label('Command execution', '命令执行'), fileChange: label('File change', '文件修改'),
-      mcpToolCall: label('External tool', '外部工具'), dynamicToolCall: label('Tool call', '工具调用'),
-      webSearch: label('Web search', '网页检索') } as Record<string, string>)[String(event.payload.item_type)];
-    const status = ({ inProgress: label('Running', '执行中'), completed: label('Completed', '已完成'),
-      failed: label('Failed', '失败'), declined: label('Declined', '已拒绝') } as Record<string, string>)[String(event.payload.status)];
-    if (tool) return [tool, status].filter(Boolean).join(' · ');
-    return displayCode(event.payload.reason_code ?? event.payload.status) ||
-      (event.kind === 'OUTPUT_TRUNCATED' ? label('Output truncated', '输出已截断') : '');
-  };
 
   const pending = run && ['WAITING_APPROVAL','WAITING_INPUT'].includes(run.status) ? run.pending_responses : [];
   useEffect(() => {
     if (!visible) { revealedAction.current = null; return; }
-    const action = pending[0];
+    const action = pending.find(item=>journalTarget?.runId===run?.id && item.event_seq===journalTarget?.eventSeq) || pending[0];
     const id = action && `${run!.id}:${action.action_ref}`;
     if (!id) { revealedAction.current = null; return; }
     if (id === revealedAction.current) return;
     const editing = root.current?.contains(document.activeElement) && document.activeElement?.matches('input,textarea,select');
     if (!editing) {
-      root.current?.querySelector('.work-run-response')?.scrollIntoView?.({ block: 'nearest' });
+      root.current?.querySelector('.work-run-response[data-seq="'+action.event_seq+'"]')?.scrollIntoView?.({ block: 'center' });
       revealedAction.current = id;
     }
-  }, [visible, run?.id, run?.status, run?.pending_responses]);
+  }, [visible,run?.id,run?.status,run?.pending_responses,journalTarget]);
 
   useEffect(() => {
     if (!visible) { revealedRun.current = null; return; }
-    if (pending.length || run?.status === 'UNCERTAIN') return;
-    if (run && revealedRun.current !== run.id && history.events.some(event => event.kind === 'TEXT')) {
-      root.current?.querySelector('.work-run-events')?.scrollIntoView?.({ block: 'nearest' });
+    if (pending.length || run?.status === 'UNCERTAIN' || journalTarget?.eventSeq && journalTarget.runId===run?.id) return;
+    if (run && revealedRun.current !== run.id && (journalTarget?.runId===run.id ||
+        history.events.some(event=>['TEXT','TOOL','DESKTOP','MESSAGE'].includes(event.kind)))) {
+      if (root.current?.contains(document.activeElement) && document.activeElement?.matches('input,textarea,select')) return;
+      root.current?.querySelector('.work-run-detail')?.scrollIntoView?.({ block: 'start' });
       revealedRun.current = run.id;
     }
-  }, [visible, run?.id, history.events]);
+  }, [visible,run?.id,history.events,journalTarget]);
 
   useEffect(() => { live.current = true; return () => { live.current = false; loadSequence.current++; diffSequence.current++; changesSequence.current++; }; }, []);
   useEffect(() => {
@@ -232,13 +205,25 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     const sequence = ++loadSequence.current;
     setLoading(true); setError('');
     try {
-      const page = await client.get<ExecutionPage<unknown>>(`${executionBase(workId)}/sessions?limit=50&offset=${append ? items.length : 0}`);
+      const read = () => client.get<ExecutionPage<unknown>>(`${executionBase(workId)}/sessions?limit=50&offset=${append ? items.length : 0}`);
+      // Retry a timed-out list read once, never a command or a superseded request.
+      const page = await read().catch(err => {
+        if (live.current && sequence === loadSequence.current &&
+          err instanceof ApiRequestError && err.reasonCode==='API_REQUEST_TIMEOUT') return read();
+        throw err;
+      });
       const next = page.items.map(normalizeSession);
       if (next.some(item => item.work_id && item.work_id !== workId)) throw new ApiRequestError('Invalid session record');
       if (!live.current || sequence !== loadSequence.current) return;
       setItems(old => append ? [...old, ...next.filter(item => !old.some(previous => previous.id === item.id))] : next);
       setHasMore(page.has_more); setLoading(false);
-    } catch (err) { if (live.current && sequence === loadSequence.current) { setError(safeError(err)); setLoading(false); } }
+    } catch (err) {
+      if (live.current && sequence === loadSequence.current) {
+        setError(err instanceof ApiRequestError && err.reasonCode==='API_REQUEST_TIMEOUT'
+          ? label('Loading sessions timed out. Reload the list to try again.', '读取会话超时，请点击右上角刷新会话。') : safeError(err));
+        setLoading(false);
+      }
+    }
   }, [client, workId, items.length, zh]);
   useEffect(() => {
     if (visible) void loadSessions();
@@ -252,7 +237,12 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     memory.requirements.set(draftKey, version); setInputRequirement(version);
   }, [draftKey, memory]);
   useEffect(() => {
-    if (visible && target && target !== openedTarget.current) { openedTarget.current = target; rememberedRuns.current.set(target.sessionId, target.runId); setSelected(target.sessionId); setRunId(target.runId); }
+    if (visible && target && target !== openedTarget.current) {
+      openedTarget.current=target;
+      rememberedRuns.current.set(target.sessionId,target.runId);
+      setJournalTarget(target);setSelected(target.sessionId);setRunId(target.runId);
+      if (target.sessionId!==selected || target.runId!==runId) setRun(null);
+    }
   }, [target, visible]);
   useEffect(() => {
     if (!visible || !selected) return;
@@ -291,10 +281,11 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   }, [client, workId, selected, session, visible]);
 
   useEffect(() => {
-    if (!visible || !selected || !runId || !session) return;
+    if (!visible || !selected || !runId || !session || session.id!==selected) return;
     const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
     const cacheKey = `${workId}:${runId}`;
-    const current = histories.current.get(cacheKey) ?? { after: 0, events: [], omitted: 0 };
+    setStreamState('');
+    const current:RunHistory=histories.current.get(cacheKey) ?? { after: 0, events: [], omitted: 0 };
     histories.current.set(cacheKey, current); setHistory({ ...current }); setRun(null); setDiff(null); diffSequence.current++;
     let stalled = false, failures = 0, detailInFlight = false, detailQueued = false;
     const refreshDetail = async () => {
@@ -318,20 +309,41 @@ export default function WorkSessions({ client, workId, revision, requirementVers
         if (controller.signal.aborted || !live.current) return;
         if (detail.id !== runId || detail.session_id !== selected) throw new ApiRequestError('Invalid execution record');
         setRun(detail); setRuns(old => old.map(item => item.id === detail.id ? detail : item));
+        if (detail.history_status==='SUMMARY_ONLY') {
+          current.events=[];current.after=detail.last_seq;current.omitted=0;current.plan=undefined;
+          setHistory({...current});setStreamState('CURRENT');return;
+        }
+        // Earlier records are paged on demand. Start at the recent tail on long runs.
+        if (detail.last_seq-current.after>historyLimit) {
+          current.after=detail.last_seq-historyLimit;
+          current.omitted=current.after;current.events=[];
+          setHistory({...current});
+        }
+        const before=current.after;
+        function receive(event:RunEvent){
+          if (controller.signal.aborted || !live.current || event.seq<=current.after)return;
+          appendRunEvent(current,event);
+          setHistory({...current,events:[...current.events]});
+          if (['APPROVAL','QUESTION','FILE_CHANGE','RESPONSE_SENT','PROVIDER_RESULT',
+              'RUN_COMPLETED','RUN_FAILED','RUN_CANCELLED','RUN_UNCERTAIN'].includes(event.kind) ||
+             event.kind==='STATUS' && !['plan.updated','message.phase'].includes(String(event.payload.kind)))
+            void refreshDetail();
+        }
         if (session.capabilities.stream && client.stream) {
           setStreamState(stalled ? 'RECONNECTING' : 'CONNECTED');
-          await readRunEvents(client, workId, runId, current.after, event => {
-            if (controller.signal.aborted || !live.current || event.seq <= current.after) return;
-            current.after = event.seq; current.events.push(event);
-            if (current.events.length > 500) { current.events.shift(); current.omitted++; }
-            setHistory({ ...current, events: [...current.events] });
-            if (['APPROVAL', 'QUESTION', 'STATUS', 'FILE_CHANGE'].includes(event.kind)) void refreshDetail();
-          }, controller.signal);
-          if (controller.signal.aborted) return;
-          stalled = false; failures = 0;
-        } else setStreamState('UNAVAILABLE');
-        if (runIsActive(detail.status) || (session.capabilities.stream && current.after < detail.last_seq)) {
-          timer = setTimeout(() => void monitor(), current.after < detail.last_seq ? 0 : 2000);
+          await readRunEvents(client,workId,runId,current.after,receive,controller.signal);
+        } else if(current.after<detail.last_seq) {
+          const page=await readRunWindow(client,workId,runId,current.after);
+          if(controller.signal.aborted)return;
+          for(const event of page.events)appendRunEvent(current,event);
+          setHistory({...current,events:[...current.events]});
+        }
+        if(controller.signal.aborted)return;
+        stalled=false;failures=0;
+        const catchingUp=current.after<detail.last_seq && current.after>before;
+        if(runIsActive(detail.status)||catchingUp) {
+          if(!session.capabilities.stream || !client.stream)setStreamState('UNAVAILABLE');
+          timer=setTimeout(()=>void monitor(),catchingUp ? 0 : 2000);
         } else setStreamState('CURRENT');
       } catch (err) {
         if (controller.signal.aborted || !live.current) return;
@@ -553,7 +565,9 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const predecessor = run && runIsActive(run.status) ? run : runs.find(item => runIsActive(item.status));
   const queueUncertain = queueBlock.uncertain || Boolean(session && memory.pendingInstructions.has(`${workId}:${session.id}`));
   const archivedThread=session?.status==='ARCHIVED' && session.codex_thread?.owned;
-  const teamStep=team?.steps.find(step=>step.run_id===run?.id);
+  const stepFor=(id:string)=>team?.steps.find(step=>step.run_id===id && step.session_id===selected);
+  const teamStep=run && stepFor(run.id);
+  const currentRun=run && run.id===runId && session?.id===selected && run.session_id===selected;
   const runDesktop=(!teamStep || teamStep.kind==='EXECUTE') && session?.desktop && run?.desktop!==null ?
     run?.desktop || session.desktop : undefined;
   const coverage = typeof run?.coverage === 'string' ? displayCode(run.coverage) :
@@ -562,7 +576,12 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     <header className="work-sessions-header">
       {selected && <button type="button" title={label('Session list', '会话列表')} aria-label={label('Session list', '会话列表')}
         onClick={() => { setSelected(null); setRunId(null); setSession(null); setRun(null); setError(''); }}>←</button>}
-      <h2>{label('Session management', '会话管理')}</h2>
+      <div className="work-session-title">
+        <h2>{currentRun ? label('Execution detail','执行详情') : label('Session management','会话管理')}
+          {currentRun && session?.nickname && <span> · {session.nickname}</span>}</h2>
+        {target?.eventSeq!=null && <button type="button" className="run-back-link" onClick={onClose}>
+          {label('Back to collaboration history','返回协作记录')}</button>}
+      </div>
       <button type="button" title={label('Reload sessions', '刷新会话')} aria-label={label('Reload sessions', '刷新会话')} onClick={() => setRefresh(value => value + 1)}>↻</button>
       <button type="button" autoFocus title={label('Close session management', '关闭会话管理')} aria-label={label('Close session management', '关闭会话管理')} onClick={onClose}>×</button>
     </header>
@@ -632,7 +651,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
         </form>}
         {createOpen && <ProjectConnectionCatalog client={client} disabled={busy || Boolean(scopeCommand)} onRegistered={() => setRefresh(value => value + 1)} />}
         {!setup?.forTeam && <>
-        {!loading && !items.length && <p>{label('No managed sessions', '暂无受管会话')}</p>}
+        {!loading && !error && !items.length && <p>{label('No managed sessions', '暂无受管会话')}</p>}
         <div className="work-session-list">{items.map(item => <button type="button" key={item.id} onClick={() => { setSelected(item.id); setCreateOpen(false); setRunId(null); }}>
           <strong>{item.nickname || `${item.provider} · ${item.native_session_id || item.id}`}
             {item.nickname && (item.desktop || item.codex_thread?.owned || items.some(s=>s.id!==item.id && s.nickname===item.nickname)) &&
@@ -650,7 +669,7 @@ export default function WorkSessions({ client, workId, revision, requirementVers
         {hasMore && <button type="button" disabled={loading} onClick={() => void loadSessions(true)}>{label('Load more sessions', '加载更多会话')}</button>}
         </>}
       </>}
-      {selected && session && <>
+      {selected && session && selected===session.id && <>
         <div className="work-session-meta"><SessionNicknameEditor client={client} workId={workId} sessionId={session.id} disabled={busy} onChanged={() => { setRefresh(value => value + 1); }} /><strong>{session.provider}</strong><span>{statusLabel(session.status)}</span><span>{session.desktop ? desktopAccess(session.desktop,zh) : session.read_only ? label('Read only', '只读') : session.capabilities.write ? label('Writes allowed by policy', '写入受策略控制') : label('Writes unavailable', '写入不可用')}</span>
           {session.connection_state && <span>{displayCode(session.connection_state)}</span>}
           <code>{session.native_session_id || session.id}</code>
@@ -710,15 +729,39 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           }} />
         </>}
         <h3>{label('Execution records', '执行记录')}</h3>
-        {!runs.length && !loading && <p>{label('No executions', '暂无执行')}</p>}
-        <div className="work-run-list">{runs.map(item => <button type="button" key={item.id} aria-pressed={runId === item.id} onClick={() => { rememberedRuns.current.set(session.id, item.id); setRunId(item.id); setRun(null); }}>
-          <span>{statusLabel(item.status)} · {item.requirement_version ? `${label('Requirement', '要求')} v${item.requirement_version}` : item.id}</span><small>{item.input_summary || item.created_at || item.id}</small>
-        </button>)}</div>
+        {!runs.length && !loading && !error && <p>{label('No executions', '暂无执行')}</p>}
+        <div className="work-run-list">{runs.map(item =>
+          <button type="button" key={item.id} aria-pressed={runId === item.id} onClick={() => {
+            rememberedRuns.current.set(session.id,item.id);setJournalTarget(null);
+            if(runId!==item.id){ setRunId(item.id);setRun(null); }
+            else root.current?.querySelector('.work-run-detail')?.scrollIntoView?.({block:'start'});
+          }}>
+            <span>{statusLabel(item.status)} · {item.requirement_version ? label('Requirement','要求')+' v'+item.requirement_version : item.id}
+              <time dateTime={item.created_at}>{formatDateTime(item.created_at,locale)}</time>
+            </span>
+            <small>{runSummary(item,stepFor(item.id),zh)}</small>
+          </button>)}</div>
         {runsMore && <button type="button" disabled={loading} onClick={() => void loadMoreRuns()}>{label('Load more executions', '加载更多执行')}</button>}
-        {run && <section className="work-run-detail" aria-label={label('Execution detail', '执行详情')}>
-          <header><strong>{statusLabel(run.status)}</strong><span>{streamState === 'DISCONNECTED' ? label('Connection interrupted', '连接中断') : streamState === 'RECONNECTING' ? label('Reconnecting', '正在重连') : streamState === 'UNAVAILABLE' ? label('Live output unavailable', '实时输出不可用') : ''}</span>
-            {runIsActive(run.status) && run.status !== 'UNCERTAIN' && <button type="button" aria-label={label('Stop execution', '停止执行')} title={label('Stop execution', '停止执行')} disabled={busy || !session.capabilities.cancel || run.status === 'CANCELLING'} onClick={() => void cancelRun()}>■</button>}
+        {run && run.id===runId && session.id===selected && run.session_id===selected && <section className="work-run-detail" aria-label={label('Execution detail', '执行详情')}>
+          <header>
+            <strong>{statusLabel(run.status)}</strong>
+            <span>{streamState === 'DISCONNECTED' ? label('Connection interrupted', '连接中断') :
+              streamState === 'RECONNECTING' ? label('Reconnecting', '正在重连') :
+              streamState === 'UNAVAILABLE' ? label('Live output unavailable', '实时输出不可用') : ''}</span>
+            {runIsActive(run.status) && run.status !== 'UNCERTAIN' &&
+              <button type="button" disabled={busy || !session.capabilities.cancel || run.status === 'CANCELLING'}
+                onClick={() => void cancelRun()}>{label('Stop execution','停止执行')}</button>}
+            {onDelivery && !runIsActive(run.status) &&
+              <button type="button" className="run-deliver" onClick={() => onDelivery({
+                sessionId:session.id,run,events:[...history.events],omitted:history.omitted,
+              })}>{label('Prepare delivery','准备交付')}</button>}
           </header>
+          <div className="run-current">
+            <strong>{session.nickname || session.provider} · {(session.native_session_id || session.id).slice(-8)}</strong>
+            {teamStep && <span>{teamStep.title}</span>}
+            {run.requirement_version>0 && <button type="button" onClick={()=>onOpenRequirement(run.requirement_version)}>
+              {label('Requirement','要求')} v{run.requirement_version}</button>}
+          </div>
           {runDesktop && run.id===runId && run.session_id===session.id && session.id===selected &&
             <AgentDesktopView client={client} workId={workId} sessionId={session.id} runId={run.id}
               name={session.nickname || session.provider} suffix={(session.native_session_id || session.id).slice(-8)}
@@ -729,11 +772,9 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             : run.reason_code==='RUN_RECOVERY_DISCONNECT'
               ? label('Disconnect requested. Verify the original run before taking over.', '已请求关闭原执行通道，核实后可接管。')
               : desktopFailure(run.reason_code,zh) || displayCode(run.reason_code)}</p>}
-          {run.requirement_version > 0 && <button type="button" onClick={() => onOpenRequirement(run.requirement_version)}>{label('Requirement', '要求')} v{run.requirement_version}</button>}
           {run.status === 'UNCERTAIN' && <button type="button" disabled={busy} onClick={() => void perform(`${workId}:${run.id}:reconcile`, {}, `${executionBase(workId)}/runs/${encodeURIComponent(run.id)}/reconcile`, () => { setRefresh(value => value + 1); })}>{label('Reconcile execution', '核对执行结果')}</button>}
           {run.status === 'UNCERTAIN' && <WorkRunRecovery key={run.id} client={client} workId={workId} runId={run.id}
             onRecovered={() => setRefresh(value => value + 1)} />}
-          {onDelivery && !runIsActive(run.status) && <button type="button" onClick={() => onDelivery({ sessionId: session.id, run, events: [...history.events], omitted: history.omitted })}>{label('Prepare delivery', '准备交付')}</button>}
           {pending.map(action => {
             const approval = action.kind === 'APPROVAL' || action.kind === 'TOOL_APPROVAL';
             const responseKey = `${workId}:${run.id}:${action.event_seq}`;
@@ -741,9 +782,9 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             const answersFor = (question: Question) => answers[`${responseKey}:${question.id}`] ?? memory.drafts.get(`${responseKey}:${question.id}`) ?? '';
             const ready = questions.length > 0 && questions.every(question => answersFor(question).trim());
             const allowed = Array.isArray(action.payload.allowed_decisions) ? action.payload.allowed_decisions : [];
-            return <form key={`${run.id}:${action.event_seq}`} className="work-run-response" onSubmit={event => { event.preventDefault(); if (ready) void respond(action.event_seq, action.action_ref,
+            return <form key={`${run.id}:${action.event_seq}`} className="work-run-response" data-seq={action.event_seq} onSubmit={event => { event.preventDefault(); if (ready) void respond(action.event_seq, action.action_ref,
               { answers: Object.fromEntries(questions.map(question => [question.id, { answers: [answersFor(question)] }])) }); }}>
-              <strong>{approval ? label('Operation approval', '操作审批') : label('Question', '问题')}</strong>{eventText(action) && <p>{eventText(action)}</p>}
+              <strong>{approval ? label('Operation approval', '操作审批') : label('Question', '问题')}</strong>{eventText(action) && <p>{publicText(eventText(action))}</p>}
               {approval ? <div className="work-sessions-actions">{(['ALLOW_ONCE', 'DENY', 'CANCEL'] as const).map(decision => <button type="button" key={decision} disabled={busy || session.capabilities.responses === false || !allowed.includes(decision)} onClick={() => void respond(action.event_seq, action.action_ref, { decision })}>{decision === 'ALLOW_ONCE' ? label('Allow once', '允许本次') : decision === 'DENY' ? label('Deny', '拒绝') : label('Cancel operation', '取消操作')}</button>)}</div> : <>
                 {questions.map(question => {
                   const value = answersFor(question), key = `${responseKey}:${question.id}`;
@@ -756,14 +797,15 @@ export default function WorkSessions({ client, workId, revision, requirementVers
               </>}
             </form>;
           })}
-          <div className="work-run-events" role="log" aria-label={label('Execution output', '执行输出')} aria-live="off">
-            {history.omitted > 0 && <small>{label('Earlier recorded entries', '更早的记录')} · {history.omitted}</small>}
-            {outputRows(history.events, eventBody).map(row => <div key={row.start} className={`work-run-event event-${row.kind.toLowerCase()}`}>
-              <small>{row.start === row.end ? row.start : `${row.start}–${row.end}`} · {row.kind==='DESKTOP'?label('Desktop','后台桌面'):row.kind}</small><div>{row.body}</div>
-            </div>)}
-          </div>
-          <h4>{label('Observed changes', '观察到的差异')}</h4><small>{label('Coverage', '覆盖范围')} · {coverage || label('Unknown', '未知')}</small>
-          {run.file_result && <p>{label('Attribution unconfirmed', '归因未确认')} · {run.file_result.status} {displayCode(run.file_result.reason_code)}</p>}
+          <RunJournal key={workId+':'+run.id} client={client} workId={workId} run={run} history={history}
+            target={journalTarget} role={teamStep?.kind || run.teamRole}/>
+          <h4>{label('Observed changes','观察到的差异')}</h4>
+          <small>{label('Coverage','覆盖范围')} · {coverage==='PARTIAL' ? label('Partial','部分记录') :
+            coverage==='FULL' ? label('Full','完整记录') : coverage || label('Unknown','未知')}</small>
+          {run.file_result && <p>{run.file_result.status==='AVAILABLE' ?
+            label('Folder version saved. Attribution unconfirmed.','已保存目录版本，改动归属尚未确认。') :
+            label('The folder version could not be confirmed.','尚未确认目录版本。')}
+            {run.file_result.reason_code && ' '+(desktopFailure(run.file_result.reason_code,zh) || displayCode(run.file_result.reason_code))}</p>}
           {run.file_result?.status === 'AVAILABLE' && <button type="button" disabled={changesBusy} onClick={() => void loadObservedChanges()}>{changesBusy ? label('Loading changes', '正在读取差异') : label('View recorded changes', '查看已记录差异')}</button>}
           {changesError && <p role="alert">{changesError}</p>}
           {!run.change_refs.length && !observedChanges.length && <p>{changesLoaded ? label('No observed content changes', '未观察到内容差异') : label('No change references loaded', '尚未读取差异引用')}</p>}

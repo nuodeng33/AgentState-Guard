@@ -25,7 +25,7 @@ it('keeps same-name contributors distinct after archiving both sessions and open
     onCreate={vi.fn()} previewArtifact={()=>null}/>);
   for (const color of ['red','blue']) {
     expect(screen.getByText('Reader · id-'+color)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button',{name:'View output · Reader · id-'+color+' · '+color}));
+    fireEvent.click(screen.getByRole('button',{name:'View run details · Reader · id-'+color+' · '+color}));
     expect(onOpenRun).toHaveBeenLastCalledWith({sessionId:color+'-session',runId:color+'-run'});
   }
 });

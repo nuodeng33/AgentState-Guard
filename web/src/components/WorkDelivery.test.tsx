@@ -108,6 +108,23 @@ describe('local Work delivery', () => {
     expect(props.onShowArtifact).toHaveBeenCalledWith('saved-artifact', 1);
   });
 
+  it('keeps late-tagged progress and private frames out of the editable answer', async () => {
+    const {props}=fixture();
+    const tagged:RunEvent[]=[
+      {seq:1,kind:'TEXT',created_at:'now',payload:{text:'Starting.',item_id:'m1'}},
+      {seq:2,kind:'STATUS',created_at:'now',payload:{kind:'message.phase',item_id:'m1',phase:'commentary'}},
+      {seq:3,kind:'TEXT',created_at:'now',payload:{text:'Done.',item_id:'m2',phase:'final_answer'}},
+      {seq:4,kind:'TEXT',created_at:'now',payload:{text:'Private fixture',private:true}},
+    ];
+    render(<WorkDelivery {...props} output={{...output,events:tagged}}/>);
+    await screen.findByLabelText('Output event 3');
+    expect(screen.getByText('Progress · 1')).toBeTruthy();
+    expect(screen.getByText('Final reply · 3')).toBeTruthy();
+    expect(screen.queryByLabelText('Output event 4')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Edited output'));
+    expect((screen.getByLabelText('Edited content') as HTMLTextAreaElement).value).toBe('Done.');
+  });
+
   it('sends edited content explicitly without claiming original provenance', async () => {
     const { props, post } = fixture(); render(<WorkDelivery {...props} />);
     await screen.findByLabelText('Output event 1');

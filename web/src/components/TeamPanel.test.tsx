@@ -395,7 +395,7 @@ describe('Work team authorization',()=>{
     fireEvent.click(await screen.findByRole('button',{name:'Open final result ↗'}));
     expect(props.onOpenArtifact).toHaveBeenCalledWith('output',2);
     fireEvent.click(screen.getByText(/Saved checkpoints/));
-    fireEvent.click(within(screen.getByRole('region',{name:'Team progress'})).getByRole('button',{name:/View output/}));
+    fireEvent.click(within(screen.getByRole('region',{name:'Team progress'})).getByRole('button',{name:/View run details/}));
     expect(props.onOpenRun).toHaveBeenCalledWith({sessionId:'writer',runId:'run-x'});
   });
 

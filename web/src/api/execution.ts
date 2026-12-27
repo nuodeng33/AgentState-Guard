@@ -35,6 +35,7 @@ export interface ChangeReference {
 
 export interface ExecutionRun {
   id: string; session_id: string; requirement_version: number; status: RunStatus;
+  teamRole?: 'PLAN'|'EXECUTE'|'REVIEW';
   desktop?: AgentDesktop | null;
   sharedContext?: SharedContext;
   input_summary: string; last_seq: number; coverage: unknown;
@@ -154,6 +155,7 @@ export function normalizeRun(value: unknown): ExecutionRun {
     snapshot.authorization ? readDesktop(object(snapshot.authorization).desktop) ?? null : undefined;
   return { id, session_id: text(item.session_id), requirement_version: number(item.requirement_version),
     desktop,
+    teamRole: role==='PLAN' || role==='EXECUTE' || role==='REVIEW' ? role : undefined,
     status: ['PREPARING', 'QUEUED', 'DISPATCHING', 'RUNNING', 'WAITING_APPROVAL', 'WAITING_INPUT', 'CANCELLING', 'FINALIZING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'UNCERTAIN'].includes(status) ? status as RunStatus : 'UNCERTAIN',
     sharedContext: readSharedContext(object(item.input).shared_context),
     input_summary: text(item.input_summary), last_seq: number(item.last_seq ?? item.seq),
@@ -166,7 +168,7 @@ export function normalizeRun(value: unknown): ExecutionRun {
     }).filter(action => action.event_seq > 0 && action.action_ref) : [],
     reason_code: reason(item.reason_code ?? item.reason), created_at: text(item.created_at ?? item.observed_at),
     revision: number(item.revision), history_status: text(item.history_status),
-    ended_at: text(item.ended_at) || null,
+    ended_at: text(item.ended_at ?? item.completed_at) || null,
     file_result: item.file_result ? { status: fileResult.status === 'AVAILABLE' ? 'AVAILABLE' : 'UNKNOWN',
       scope_id: text(fileResult.scope_id), version_id: text(fileResult.version_id), baseline_id: text(fileResult.baseline_id),
       reason_code: reason(fileResult.reason_code), attribution: text(fileResult.attribution) } : undefined };
@@ -217,6 +219,7 @@ export async function readRunEvents(client: ApiClient, workId: string, runId: st
     const item = object(value);
     if (type === 'done') { finished = true; return; }
     if (type === 'error') throw new ApiRequestError('Execution event stream failed', null, reason(item.reason_code));
+    if (item.run_id!=null && item.run_id!==runId) throw new ApiRequestError('Invalid event source');
     const event = normalizeRunEvent(item);
     if (id && id !== String(event.seq)) throw new ApiRequestError('Invalid event stream');
     if (event.seq <= last || signal.aborted) return;

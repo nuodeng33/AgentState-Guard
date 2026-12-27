@@ -15,6 +15,8 @@ from agentguard.recovery.protection import recovery_lease
 from agentguard.storage.db import StateDB
 from agentguard.work.service import WorkError
 
+from .message_progress import Message
+from .providers import MESSAGE_PHASES, CodexProvider, public_text
 from .service import ACTIVE, TERMINAL, ExecutionService, digest, encoded, now
 
 
@@ -307,7 +309,7 @@ class ExecutionRuntime:
                     channel = {'session_id': session_id, 'generation': generation, 'run_id': None,
                                'text': [], 'text_bytes': 0, 'text_item': None, 'text_at': None,
                                'provider': None, 'session': session, 'pending_terminal': [], 'cancel_sent': False,
-                               'output_items': set(), 'team_owner':team_owner, 'resumable': session['provider']=='CODEX'}
+                               'output_items': {}, 'team_owner':team_owner, 'resumable': session['provider']=='CODEX'}
                     self.channels[session_id] = channel
                 provider = self._build_provider(session, lambda raw: self._message(session_id, generation, raw))
                 channel['provider'] = provider
@@ -477,7 +479,9 @@ class ExecutionRuntime:
                     channel['output_items'].clear()
                     channel['pending_terminal'].clear()
                     # Wait for the provider acknowledgement before binding an early callback.
-                    channel['match_turn'] = ('team' in snapshot or 'desktop' in snapshot['authorization']) and session['provider'] == 'CODEX'
+                    channel['match_turn'] = (session['provider'] == 'CODEX' and (
+                        isinstance(channel['provider'], CodexProvider)
+                        or 'team' in snapshot or 'desktop' in snapshot['authorization']))
                     channel['awaiting_turn'] = [] if channel['match_turn'] else None
                     channel['awaiting_bytes'] = 0
                 result = channel['provider'].start_turn(session['native_session_id'], self._prompt(snapshot),
@@ -537,6 +541,10 @@ class ExecutionRuntime:
         kind, payload = event['kind'], event.get('payload', {})
         if event.get('native_session_id') not in {None, channel.get('native_session_id')}:
             return
+        if kind in {'plan.updated', 'message.phase'} and (
+                not event.get('native_session_id')
+                or channel['session']['provider'] == 'CODEX' and not event.get('native_turn_id')):
+            return
         if kind.endswith('.replayed') or payload.get('replay') is True:
             return
         if channel.get('match_turn') and kind != 'connection.failed':
@@ -552,7 +560,7 @@ class ExecutionRuntime:
         # A Codex burst can deliver hundreds of small deltas between two ticks.
         # The channel lock and the acknowledged turn identify them. Revalidate the
         # journal once per batch, instead of opening SQLite for every token.
-        if kind == 'output.delta' and channel.get('streaming') == (run_id, event.get('native_turn_id')):
+        if kind == 'output.delta' and 'phase' not in payload and channel.get('streaming') == (run_id, event.get('native_turn_id')):
             self._buffer_text(channel, payload)
             return
         with self.journal() as service:
@@ -572,6 +580,27 @@ class ExecutionRuntime:
                     return
                 self._terminal(channel, payload)
                 return
+            if kind in {'message.phase', 'output.delta', 'output.completed'}:
+                item = payload.get('item_id')
+                message = self._message_state(channel, item)
+                phase = payload.get('phase')
+                if item is not None and phase in MESSAGE_PHASES and phase != message.phase:
+                    self._flush(channel)
+                    with service.db.transaction() as conn:
+                        service.append(conn, run_id, 'STATUS', {'kind': 'message.phase', 'item_id': item, 'phase': phase})
+                    message.phase = phase
+                if kind == 'message.phase':
+                    return
+                if kind == 'output.completed':
+                    suffix = message.complete(payload)
+                    if suffix is None:
+                        self._flush(channel)
+                        with service.db.transaction() as conn:
+                            service.append(conn, run_id, 'OUTPUT_TRUNCATED', {'reason_code': 'EXECUTION_OUTPUT_MISMATCH'})
+                            conn.execute("UPDATE work_runs SET output_truncated=1 WHERE id=?", (run_id,))
+                    elif suffix:
+                        self._buffer_text(channel, {**payload, 'text': suffix}, completed=True)
+                    return
             if kind == 'output.delta':
                 if channel['session']['provider'] == 'DEEPSEEK_HARNESS' and run['state'] == 'DISPATCHING':
                     # ACP has no turn ID. A native text chunk confirms this session
@@ -597,22 +626,29 @@ class ExecutionRuntime:
                         service.append(conn, run_id, event_type, payload, action_ref=action_ref)
             elif kind == 'connection.failed':
                 self._fail_run(run_id, 'UNCERTAIN', payload.get('reason_code', 'SESSION_CONNECTION_LOST'))
-            elif kind == 'output.completed':
-                if payload.get('item_id') not in channel['output_items'] and payload.get('text'):
-                    with service.db.transaction() as conn:
-                        service.append(conn, run_id, 'TEXT', {'text': payload['text'], 'item_id': payload.get('item_id')})
             else:
                 with service.db.transaction() as conn:
                     service.append(conn, run_id, 'TOOL' if kind.startswith('tool.') else 'STATUS', {'kind': kind, **payload})
 
-    def _buffer_text(self, channel, payload):
+    @staticmethod
+    def _message_state(channel, item):
+        messages = channel['output_items']
+        if item not in messages:
+            messages[item] = Message()
+        return messages[item]
+
+    def _buffer_text(self, channel, payload, *, completed=False):
         text = payload.get('text', payload.get('delta', ''))
         if not isinstance(text, str) or not text:
             return
         item = payload.get('item_id')
+        message = self._message_state(channel, item)
+        if not completed and not message.delta(text):
+            return
+        phase = message.phase or payload.get('phase')
         size = len(text.encode())
         if (channel['text_item'] != item or channel.get('text_run') != channel['run_id']
-                or channel['text_bytes'] + size > 128 * 1024):
+                or channel.get('text_phase') != phase or channel['text_bytes'] + size > 32 * 1024):
             self._flush(channel)
         if not channel['text']:
             channel['text_at'] = now()
@@ -620,7 +656,7 @@ class ExecutionRuntime:
         channel['text'].append(text)
         channel['text_bytes'] += size
         channel['text_item'] = item
-        channel['output_items'].add(item)
+        channel['text_phase'] = phase
 
     def _flush(self, channel):
         if not channel['text']:
@@ -631,7 +667,11 @@ class ExecutionRuntime:
             current = conn.execute("SELECT state,generation FROM work_runs WHERE id=?", (run_id,)).fetchone()
             if (current and current[1] == channel['generation']
                     and current[0] in ('DISPATCHING','RUNNING','CANCELLING','WAITING_APPROVAL','WAITING_INPUT')):
-                service.append(conn, run_id, 'TEXT', {'text': text, 'item_id': channel['text_item']}, observed_at=channel['text_at'])
+                # Recheck after joining tokens that may have arrived in separate deltas.
+                payload = {'text': public_text(text), 'item_id': channel['text_item']}
+                if channel.get('text_phase') in MESSAGE_PHASES:
+                    payload['phase'] = channel['text_phase']
+                service.append(conn, run_id, 'TEXT', payload, observed_at=channel['text_at'])
         channel['text'], channel['text_bytes'], channel['text_item'], channel['text_at'] = [], 0, None, None
 
     def _terminal(self, channel, result):

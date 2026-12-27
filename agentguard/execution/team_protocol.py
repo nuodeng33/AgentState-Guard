@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from agentguard.core.sanitizer import contains_sensitive_data
 from agentguard.work.service import WorkError
 
+from .providers import MESSAGE_PHASES
+
 
 class Assignment(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
@@ -81,24 +83,56 @@ def parse_lead_output(text, kind, members, lead):
         raise WorkError("TEAM_INVALID_" + kind) from error
 
 
-def read_output(conn, run_id):
-    """Reassemble one terminal message, retaining the raw journal event references."""
+def answer_events(conn, run_id, *, terminal=False):
+    """Filter explicit progress, including phases learned after their text.
+
+    Legacy saves include all selected text. A team handoff uses only the last
+    answer item, preferring an explicit final answer over an unlabeled one.
+    """
     rows = conn.execute(
-        """SELECT seq,payload_json,payload_digest FROM work_run_events
-        WHERE run_id=? AND type='TEXT' ORDER BY seq DESC""",
+        """SELECT seq,type,payload_json,payload_digest FROM work_run_events
+        WHERE run_id=? AND type IN ('TEXT','STATUS') ORDER BY seq""",
         (run_id,),
     )
+    phases = {}
+    messages = []
+    for seq, kind, encoded, digest in rows:
+        payload = json.loads(encoded)
+        if kind == "STATUS" and payload.get("kind") != "message.phase":
+            continue
+        if hashlib.sha256(encoded.encode("utf-8")).hexdigest() != digest:
+            raise WorkError("TEAM_HANDOFF_INCOMPLETE")
+        item = payload.get("item_id")
+        if item is not None and payload.get("phase") in MESSAGE_PHASES:
+            phases[item] = payload["phase"]
+        if kind == "TEXT":
+            messages.append((item, payload.get("phase"), (seq, encoded, digest)))
+    answers = []
+    final = None
+    for item, phase, row in messages:
+        phase = phases.get(item, phase)
+        if phase in ("commentary", "partial_answer"):
+            continue
+        if phase == "final_answer":
+            final = item
+        answers.append((item, row))
+    if terminal and final is not None:
+        return [row for item, row in answers if item == final]
+    return [row for _, row in answers]
+
+
+def read_output(conn, run_id):
+    """Reassemble one terminal message, retaining the raw journal event references."""
+    rows = answer_events(conn, run_id, terminal=True)
     chunks = []
     evidence = []
     last_item = None
     size = 0
-    for seq, encoded, digest in rows:
+    for seq, encoded, digest in reversed(rows):
         payload = json.loads(encoded)
         item = payload.get("item_id")
         if chunks and item != last_item:
             break
-        if hashlib.sha256(encoded.encode("utf-8")).hexdigest() != digest:
-            raise WorkError("TEAM_HANDOFF_INCOMPLETE")
         last_item = item
         text = payload["text"]
         size += len(text.encode("utf-8"))

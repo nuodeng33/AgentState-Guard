@@ -27,6 +27,7 @@ import { useAgentAppearances } from '../components/useAgentAppearances';
 import { AgentAppearancePicker } from '../components/AgentAppearancePicker';
 import type { ProtectionScopeCommand } from '../api/protection';
 import WorkExecutionStatus, { type ExecutionTarget, type WorkRunActivity } from '../components/WorkExecutionStatus';
+import WorkTimeline from '../components/WorkTimeline';
 import { AgentFilm, Icon, Prose } from './WorkVisuals';
 import './work.css';
 import './workWindow.css';
@@ -145,6 +146,12 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   function openAppearance(selected?: string) { appearanceOpener.current = document.activeElement as HTMLElement | null; setAppearancePanel({ selected }); setAgentPanel(null); setRecoveryPanel(false); setSessionPanel(false); setDeliveryPanel(false); setMenuOpen(false); }
   const [agentPanel, setAgentPanel] = useState<{ selected?: string } | null>(null);
   const [sessionPanel, setSessionPanel] = useState(false);
+  const [timelineOpen,setTimelineOpen] = useState(false);
+  const timelineOpener = useRef<HTMLButtonElement|null>(null);
+  function closeTimeline() {
+    setTimelineOpen(false);
+    requestAnimationFrame(()=>timelineOpener.current?.focus({preventScroll:true}));
+  }
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget | null>(null);
   const [deliveryPanel, setDeliveryPanel] = useState(false);
   const [recoveryPanel, setRecoveryPanel] = useState(false);
@@ -172,6 +179,12 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const [protectionCommand, setProtectionCommand] = useState<ProtectionScopeCommand | null>(null);
   const sessionOpener = useRef<HTMLElement | null>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
+  function openTimeline(opener: HTMLButtonElement | null) {
+    timelineOpener.current=opener;
+    setNavOpen(false);
+    setMenuOpen(false);
+    setTimelineOpen(true);
+  }
   function openSessions(target?: ExecutionTarget, opener?: HTMLElement) {
     sessionOpener.current = opener ?? (target ? document.activeElement as HTMLElement | null : menuButton.current);
     setExecutionTarget(target ?? null);
@@ -313,7 +326,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       setAppearancePanel(null); setFocus(null); setLibraryOpen(false); setRelationshipsOpen(false); setRelationLimit(12);
       setMenuOpen(false); setRestOpen(false); setAgentPanel(null); setSessionPanel(false); setDeliveryPanel(false);
       setDeliveryOutput(null); setRecoveryPanel(false); setLinksPanel(false); setEditor(null); setHover(null);
-      setExecutionTarget(null); deliveryReturnsToSession.current = false;
+      setExecutionTarget(null); setTimelineOpen(false); deliveryReturnsToSession.current = false;
     }
     const cached = sessions.current.get(id);
     const preserve = cached && (cached.edits !== cached.saved || cached.pending || cached.saving || cached.blocked);
@@ -442,7 +455,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   function closeLibrary() { setLibraryOpen(false); libraryButton.current?.focus({ preventScroll: true }); }
   function closeNav() { setNavOpen(false); navButton.current?.focus({ preventScroll: true }); }
   useEffect(() => {
-    if (!visible || editor || linksPanel || form || focus || restOpen || agentPanel || sessionPanel || deliveryPanel || recoveryPanel || appearancePanel) return;
+    if (!visible || editor || linksPanel || form || focus || restOpen || agentPanel || sessionPanel || timelineOpen || deliveryPanel || recoveryPanel || appearancePanel) return;
     const keyboard = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (!work && !navOpen) return;
@@ -455,7 +468,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       else void back();
     };
     document.addEventListener('keydown', keyboard); return () => document.removeEventListener('keydown', keyboard);
-  }, [work, form, focus, visible, restOpen, libraryOpen, menuOpen, navOpen, agentPanel, sessionPanel, deliveryPanel, recoveryPanel, appearancePanel, editor, linksPanel, relationshipsOpen]);
+  }, [work, form, focus, visible, restOpen, libraryOpen, menuOpen, navOpen, agentPanel, sessionPanel, timelineOpen, deliveryPanel, recoveryPanel, appearancePanel, editor, linksPanel, relationshipsOpen]);
   function addCard(kind: Card['kind'], ref: string, version: number | null, locate = true) {
     const current = boardRef.current; if (!current) return null;
     const existing = current.cards.find(card => card.kind === kind && card.ref_id === ref && card.version === version);
@@ -599,6 +612,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   }
   function back() {
     inboxTarget.current = null;
+    setTimelineOpen(false);
     const session = workRef.current && sessions.current.get(workRef.current.id);
     if (session) void saveView(session);
     ++loadSequence.current;
@@ -906,7 +920,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
         } else if (!reading) updateCard(key(card), { scroll });
       }} />;
   };
-  const layoutLocked = busy || Boolean(editor || linksPanel || form || active || agentPanel || appearancePanel || restOpen || sessionPanel || deliveryPanel || recoveryPanel);
+  const layoutLocked = busy || Boolean(editor || linksPanel || form || active || agentPanel || appearancePanel || restOpen || sessionPanel || timelineOpen || deliveryPanel || recoveryPanel);
   function openForm(kind: NonNullable<typeof form>, opener = document.activeElement as HTMLElement | null) {
     setStageParents([]);
     formOpener.current = opener;
@@ -996,7 +1010,11 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
             if (current?.id === work.id && (current.requirement_version < version || current.revision < revision)) void refreshDeliveryWork(work.id);
           }} />
         <button ref={menuButton} className="work-icon-button" aria-label={t.actions} title={t.actions} aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}><Icon name="more" /></button>
-        {menuOpen && <div className="work-menu" role="group" aria-label={t.actions}><button onClick={() => openSessions()}>{t.sessions}</button><button onClick={() => openDelivery()}>{t.delivery}</button><button onClick={openRecovery}>{t.recovery}</button><button onClick={() => { setRecoveryPanel(false); openForm('task', menuButton.current); setMenuOpen(false); }}>{t.newTask}</button><button onClick={() => { setRecoveryPanel(false); openForm('artifact', menuButton.current); setMenuOpen(false); }}>{t.newArtifact}</button></div>}</header>
+        {menuOpen && <div className="work-menu" role="group" aria-label={t.actions}>
+          <button aria-haspopup="dialog" disabled={layoutLocked} onClick={()=>openTimeline(menuButton.current)}>
+            {locale==='zh-CN'?'协作记录':'Collaboration history'}
+          </button>
+          <button onClick={() => openSessions()}>{t.sessions}</button><button onClick={() => openDelivery()}>{t.delivery}</button><button onClick={openRecovery}>{t.recovery}</button><button onClick={() => { setRecoveryPanel(false); openForm('task', menuButton.current); setMenuOpen(false); }}>{t.newTask}</button><button onClick={() => { setRecoveryPanel(false); openForm('artifact', menuButton.current); setMenuOpen(false); }}>{t.newArtifact}</button></div>}</header>
       {!inSpace && <div className="work-tools"><button className="work-quiet" onClick={returnToSpace}><Icon name="back" />{t.returnSpace}</button><button className="work-quiet" ref={libraryButton} onClick={() => setLibraryOpen(open => !open)} aria-expanded={libraryOpen}><Icon name="library" />{t.addRelated}</button>
         {Boolean(board?.cards.length) && <select className="work-card-locator" aria-label={locale === 'zh-CN' ? '定位已打开的卡片' : 'Locate an open card'} value={locatedKey} onChange={event => queueCardLocation(event.target.value)}>
           <option value="" disabled>{locale === 'zh-CN' ? `${board!.cards.length} 张卡片` : `${board!.cards.length} open ${board!.cards.length === 1 ? 'card' : 'cards'}`}</option>
@@ -1011,6 +1029,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
         <WorkDesk key={work.id} work={work} canOpen={layoutReady} contents={deskContents} onContents={setDeskContents}
           desktopClient={visible && !layoutLocked ? client : undefined}
           onAssign={assignObject}
+          onTimeline={openTimeline} timelineDisabled={layoutLocked}
           onTeam={() => setTeamOpener(old=>({workId:work.id,nonce:(old?.nonce ?? 0)+1}))}
           team={currentTeam?.workId === work.id ? currentTeam.team : null}
           onAddStage={id => { openForm('task'); setStageParents([id]); }}
@@ -1170,6 +1189,14 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     {work && <WorkProtectionLinks key={`protection-links:${work.id}`} client={client} workId={work.id} visible={visible && linksPanel}
       onClose={() => setLinksPanel(false)} onChanged={() => void refreshDeliveryWork(work.id)} />}
     <WorkRecovery protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} client={client} visible={recoveryPanel && visible && Boolean(work) && !loading && !restOpen && !agentPanel && !form && !active} onClose={closeRecovery} />
+    {work && timelineOpen && <WorkTimeline workId={work.id} client={client} title={work.title}
+      visible={visible && !loading && !sessionPanel && !deliveryPanel && !restOpen && !agentPanel && !form && !active && !recoveryPanel && !editor && !linksPanel && !appearancePanel}
+      onClose={closeTimeline} onOpenRun={openSessions}
+      onOpenArtifact={layoutReady ? (id,version)=>{
+        if (workRef.current?.id!==work.id) return;
+        setTimelineOpen(false);
+        showOnBoard({kind:'artifact',ref_id:id,version},true,'desk','timeline');
+      } : undefined}/>}
     {work && <WorkSessions team={currentTeam?.workId===work.id ? currentTeam.team : null}
       onObserved={openAgents} setup={sessionSetup?.workId===work.id ? sessionSetup : null} protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} key={`sessions:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} artifacts={work.artifacts} target={executionTarget} tasks={work.tasks} visible={sessionPanel && !deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeSessions} onOpenRequirement={compareRequirement} onDelivery={openDelivery} onRevision={revision => {
       const current = workRef.current; if (current?.id === work.id) { const next = { ...current, revision }; workRef.current = next; setWork(next); }

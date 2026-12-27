@@ -70,9 +70,15 @@ class DeliveryService:
             selected = command.event_seqs
             if len(selected) != len(set(selected)) or any(type(seq) is not int or seq < 1 for seq in selected):
                 raise WorkError('RUN_OUTPUT_SELECTION_INVALID', 422)
-            events = conn.execute("SELECT seq,payload_json,payload_digest FROM work_run_events WHERE run_id=? AND type='TEXT'" +
-                (' AND seq IN (SELECT value FROM json_each(?))' if selected else '') + ' ORDER BY seq',
-                (run_id, encoded(selected)) if selected else (run_id,)).fetchall()
+            if selected:
+                events = conn.execute("""SELECT seq,payload_json,payload_digest FROM work_run_events WHERE run_id=?
+                    AND type='TEXT' AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq""",
+                    (run_id, encoded(selected))).fetchall()
+            else:
+                from agentguard.execution.team_protocol import answer_events
+                if run['output_truncated']:
+                    raise WorkError('RUN_OUTPUT_INCOMPLETE')
+                events = answer_events(conn, run_id)
             if not events or selected and len(events) != len(selected):
                 raise WorkError('RUN_OUTPUT_UNAVAILABLE')
             body = command.body if command.body is not None else ''.join(json.loads(event[1])['text'] for event in events)

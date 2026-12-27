@@ -64,8 +64,8 @@ export function TeamHandoffDetails({value}: {value:TeamHandoff}) {
     {fields.map(([title,items])=>items.length>0 && <div key={title}>
       <strong>{title}</strong>{items.map((entry,index)=><p key={index}>{entry}</p>)}
     </div>)}
-    {value.truncated && <small>{zh ? '这里只显示摘录。查看输出可核对完整记录。' :
-      'This is an excerpt. Open the output for the complete record.'}</small>}
+    {value.truncated && <small>{zh ? '这里只显示摘录。打开执行详情可核对完整记录。' :
+      'This is an excerpt. Open run details for the complete record.'}</small>}
   </details>;
 }
 

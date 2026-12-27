@@ -39,7 +39,7 @@ const runSteps: Record<RunStatus, [string, string, string, string]> = {
   UNCERTAIN: ['状态待确认','State unknown','核对执行','Check execution'],
   FAILED: ['执行失败','Execution failed','查看原因','View reason'],
   INTERRUPTED: ['执行中断','Interrupted','查看原因','View reason'],
-  COMPLETED: ['执行结束','Execution ended','查看输出','View output'],
+  COMPLETED: ['执行结束','Execution ended','执行详情','View run details'],
   CANCELLED: ['已停止','Stopped','查看记录','View record'],
   PREPARING: ['准备中','Preparing','查看进度','View progress'],
   QUEUED: ['已排队','Queued','查看进度','View progress'],
@@ -66,6 +66,8 @@ type Props = {
   desktopClient?: ApiClient;
   outputs?: Output[];
   onOpenRun?: (target: ExecutionTarget) => void;
+  onTimeline?: (opener: HTMLButtonElement) => void;
+  timelineDisabled?: boolean;
   onRelations?: () => void;
   onTeam?: () => void;
   team?: WorkTeam | null;
@@ -83,7 +85,7 @@ type Props = {
 };
 
 export default function WorkDesk({ work, canOpen, contents, onContents, continueButton, onContinue, onOpen, onCreate,
-  previewArtifact, collaboration, onAssign, activity, participants = [], outputs = [], onOpenRun, onRelations, onTeam, team, onCompleteStage, onAddStage, desktopClient }: Props) {
+  previewArtifact, collaboration, onAssign, activity, participants = [], outputs = [], onOpenRun, onTimeline, timelineDisabled, onRelations, onTeam, team, onCompleteStage, onAddStage, desktopClient }: Props) {
   const { locale } = useI18n();
   const t = workspaceCopy[locale];
   const zh = locale === 'zh-CN';
@@ -420,7 +422,17 @@ export default function WorkDesk({ work, canOpen, contents, onContents, continue
               {contents.open && edges.map(edge=><path key={edge.from+'>'+edge.to} data-from={edge.from} data-to={edge.to} d={edge.d}/>)}
             </svg>
             <div className="desk-root-card" data-stage-node={ROOT}>
-              <div className="desk-root-label"><Icon name="board" size={13}/>{zh?'工作主卡':'Work card'}</div>
+              <div className="desk-root-actions">
+                <div className="desk-root-label"><Icon name="board" size={13}/>{zh?'工作主卡':'Work card'}</div>
+                {onTimeline && <button type="button" className="desk-open-history" data-desk-card="timeline" aria-haspopup="dialog"
+                  disabled={timelineDisabled} onClick={event=>onTimeline(event.currentTarget)}>
+                  <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor"
+                    strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M3 2.5h11v8H8l-3.5 3v-3H3zM6 6.5h5M9.5 13.5h3.5l2.5 2v-2H17V6"/>
+                  </svg>
+                  {zh?'协作记录':'Collaboration history'}
+                </button>}
+              </div>
               <header className="desk-heading">
                 <div className="desk-identity">
                   <h1>{work.title}</h1>

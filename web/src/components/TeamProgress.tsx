@@ -104,7 +104,7 @@ export default function TeamProgress({client,workId,team,activity,name,disabled,
       FAILED:zh?'本次未完成':'Attempt failed', SKIPPED:zh?'上游未完成，已跳过':'Skipped after upstream failure',
     }[step.state];
     const action = pending || (failed ? (zh?'查看原因':'View reason') :
-      step.state === 'COMPLETED' ? (zh?'查看输出':'View output') : (zh?'查看进度':'View run'));
+      step.state === 'COMPLETED' ? (zh?'执行详情':'View run details') : (zh?'查看进度':'View run'));
     return <li key={step.task_id} data-state={step.state} data-attention={!!pending}>
       <span><strong>{step.title}</strong>
         <small>{name(step.session_id)} · {pending || state}

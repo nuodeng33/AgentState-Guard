@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 from agentguard.core.sanitizer import sanitize_text
 
+from .message_progress import PendingMessages
 from .protocol import ProtocolError, RpcProcess, RpcRemoteError
 from .scope_readiness import ScopeReadinessError, UnixScopeProof
 
@@ -68,11 +69,63 @@ def _event(kind, payload, params, request_id=None):
             "native_request_id": _id(request_id)}
 
 
+_PUBLIC_CREDENTIALS = [
+    re.compile(r"(?i)\b(?:sk-[A-Za-z0-9_-]{14,}|github_pat_[A-Za-z0-9_]{16,}|Bearer[ \t]+[A-Za-z0-9_./+=-]{8,})"),
+]
+
+
+def public_text(value):
+    return sanitize_text(value, _PUBLIC_CREDENTIALS)
+
+
 def _text_events(kind, text, payload, params):
-    safe = sanitize_text(text) if isinstance(text, str) else ""
+    safe = public_text(text) if isinstance(text, str) else ""
     chunks = [safe[offset:offset + 8192] for offset in range(0, len(safe), 8192)] or [""]
     return [_event(kind, {**payload, "text": chunk, "chunk_index": index, "chunk_count": len(chunks)}, params)
             for index, chunk in enumerate(chunks)]
+
+
+MESSAGE_PHASES = ("commentary", "partial_answer", "final_answer")
+_TOOLS = ("commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
+          "collabAgentToolCall", "webSearch", "imageView", "imageGeneration", "sleep")
+
+
+def _public_id(value):
+    """Keep opaque IDs linkable without accepting command text as tool metadata."""
+    value = _id(value)
+    if isinstance(value, str) and (not re.fullmatch(r"[\w.:/@+-]+", value)
+                                   or public_text(value) != value):
+        return "item-" + _digest(value)[:24]
+    return value
+
+
+def _hidden(item):
+    display = _object(_object(item.get("moderation")).get("display"))
+    return (display.get("mode") in ("hide", "block")
+            or item.get("phase") is not None and item["phase"] not in MESSAGE_PHASES)
+
+
+def _plan(params, entries, title_key):
+    if not isinstance(entries, list):
+        return []
+    steps = []
+    truncated = len(entries) > 32
+    for value in entries[:32]:
+        item = _object(value)
+        status = item.get("status")
+        if status == "in_progress":
+            status = "inProgress"
+        text = item.get(title_key)
+        if not isinstance(text, str) or not text.strip() or status not in ("pending", "inProgress", "completed"):
+            truncated = True
+            continue
+        # Sanitize complete text before taking a display excerpt.
+        text = " ".join(public_text(text).split())
+        truncated |= len(text) > 240
+        steps.append({"step": text[:240], "status": status})
+    if entries and not steps:
+        return []
+    return [_event("plan.updated", {"steps": steps, **({"truncated": True} if truncated else {})}, params)]
 
 
 def _questions(params):
@@ -106,7 +159,14 @@ def normalize(provider: str, raw: dict) -> list[dict]:
         return [_event("connection.failed", {"reason_code": reason}, params)]
     if provider == "CODEX":
         if method == "item/agentMessage/delta":
-            return _text_events("output.delta", params.get("delta"), {"item_id": _id(params.get("itemId"))}, params)
+            payload = {"item_id": _public_id(params.get("itemId"))}
+            if params.get("phase") is not None:
+                if params["phase"] not in MESSAGE_PHASES:
+                    return []
+                payload["phase"] = params["phase"]
+            return _text_events("output.delta", params.get("delta"), payload, params)
+        if method == "turn/plan/updated":
+            return _plan(params, params.get("plan"), "step")
         if method in {"turn/started", "turn/completed"}:
             turn = _object(params.get("turn"))
             status = turn.get("status")
@@ -115,13 +175,20 @@ def normalize(provider: str, raw: dict) -> list[dict]:
         if method in {"item/started", "item/completed"}:
             item = _object(params.get("item"))
             item_type = item.get("type")
-            if item_type == "reasoning":
-                return []
-            payload = {"item_id": _id(item.get("id")), "item_type": _text(item_type, 100)}
-            if item_type == "agentMessage" and method == "item/completed":
+            if item_type == "agentMessage":
+                if _hidden(item):
+                    return []
+                payload = {"item_id": _public_id(item.get("id"))}
+                if item.get("phase") is not None:
+                    payload["phase"] = item["phase"]
+                if method == "item/started":
+                    return [_event("message.phase", payload, params)] if "phase" in payload else []
                 return _text_events("output.completed", item.get("text"), payload, params)
+            if item_type not in _TOOLS:
+                return []
+            payload = {"item_id": _public_id(item.get("id")), "item_type": item_type}
             status = item.get("status")
-            if status in {"inProgress", "completed", "failed", "declined"}:
+            if status in ("inProgress", "completed", "failed", "declined", "interrupted"):
                 payload["status"] = status
             return [_event("tool.started" if method.endswith("started") else "tool.completed", payload, params)]
         approvals = {"item/commandExecution/requestApproval": "command_execution",
@@ -157,15 +224,21 @@ def normalize(provider: str, raw: dict) -> list[dict]:
         if method == "session/update":
             update = _object(params.get("update"))
             update_type = update.get("sessionUpdate")
+            if update_type == "plan":
+                return _plan(params, update.get("entries"), "content")
             if update_type in {"agent_message_chunk", "user_message_chunk"}:
                 content = _object(update.get("content"))
                 if content.get("type") == "text":
                     return _text_events("output.delta" if update_type == "agent_message_chunk" else "input.replayed",
-                                        content.get("text"), {"replay": update_type == "user_message_chunk"}, params)
+                                        content.get("text"), {"replay": update_type == "user_message_chunk",
+                                        "item_id": _public_id(update.get("messageId", params.get("messageId")))}, params)
                 if update_type == "agent_message_chunk":
                     return [_event("output.omitted", {"reason_code": "EXECUTION_NON_TEXT_OUTPUT_UNSUPPORTED", "incomplete": True}, params)]
             if update_type in {"tool_call", "tool_call_update"}:
-                payload = {"item_id": _id(update.get("toolCallId")), "status": update.get("status") if update.get("status") in {"pending", "in_progress", "completed", "failed"} else "unknown"}
+                payload = {"item_id": _public_id(update.get("toolCallId")), "item_type": "tool_call"}
+                status = update.get("status")
+                if status in ("pending", "in_progress", "completed", "failed"):
+                    payload["status"] = "inProgress" if status == "in_progress" else status
                 return [_event("tool.started" if update_type == "tool_call" else "tool.updated", payload, params)]
             if update_type in {"current_mode_update", "session_info_update", "config_option_update", "usage_update"}:
                 return [_event("session.updated", {"update_type": update_type}, params)]
@@ -267,6 +340,7 @@ class CodexProvider(ProviderClient):
 
     def __init__(self, rpc: RpcProcess, on_event=None, *, scope_verified: bool = False,
                  scope_proof: UnixScopeProof | None = None):
+        self._drafts = PendingMessages()
         super().__init__(rpc, on_event)
         # The legacy Python-only boolean is accepted for compatibility, but can
         # never grant authority. Runtime supplies only a bound registry receipt.
@@ -276,6 +350,55 @@ class CodexProvider(ProviderClient):
         self._scope_channel = object()
         self._desktop = None
         self._desktop_callback = None
+
+    def normalize(self, raw):
+        """A delta has no independent display grant. Only publish a cleared item."""
+        method = raw.get("method")
+        params = _object(raw.get("params"))
+        turn = _object(params.get("turn"))
+        key = (_native_id(params.get("threadId")), _native_id(params.get("turnId", turn.get("id"))))
+        if not all(key):
+            return [] if method == "item/agentMessage/delta" else super().normalize(raw)
+        with self._lock:
+            item = _object(params.get("item"))
+            if method == "item/agentMessage/delta":
+                self._drafts.add(key, _id(params.get("itemId")), params, _hidden(params), delta=params.get("delta"))
+                return []
+            if method in ("item/started", "item/completed") and item.get("type") == "agentMessage":
+                item_id = _id(item.get("id"))
+                self._drafts.add(key, item_id, item, _hidden(item))
+                if method == "item/started":
+                    return []
+                return self._publish(key, item_id, item)
+            if method == "turn/completed":
+                events = []
+                # Some servers only send a final item in the turn snapshot.
+                items = turn.get("items")
+                for entry in items if isinstance(items, list) else ():
+                    entry = _object(entry)
+                    item_id = _id(entry.get("id"))
+                    if entry.get("type") == "agentMessage" and self._drafts.contains(key, item_id):
+                        self._drafts.add(key, item_id, entry, _hidden(entry))
+                        events.extend(self._publish(key, item_id, entry))
+                for item_id in self._drafts.items(key):
+                    events.extend(self._publish(key, item_id, {}))
+                self._drafts.discard(key)
+                return events + super().normalize(raw)
+            return super().normalize(raw)
+
+    def _publish(self, key, item_id, item):
+        message = self._drafts.take(key, item_id)
+        if message is None:
+            return []
+        draft, phase = message
+        params = {"threadId": key[0], "turnId": key[1]}
+        payload = {"item_id": _public_id(item_id)}
+        events = []
+        if draft:
+            events = _text_events("output.delta", draft, payload, params)
+        if phase:
+            payload["phase"] = phase
+        return events + _text_events("output.completed", item.get("text"), payload, params)
 
     def enable_desktop(self, grant, callback):
         if self._scoped or self._sessions or self.capabilities or not callable(callback):
@@ -308,7 +431,7 @@ class CodexProvider(ProviderClient):
                 raise ProviderError("DESKTOP_TARGET_MISMATCH")
             value = self._desktop_callback(params)
             success = True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - never expose a native desktop exception over RPC
             code = getattr(exc,"code",getattr(exc,"reason_code","DESKTOP_ACTION_FAILED"))
             value = {"error":code if isinstance(code,str) and re.fullmatch("[A-Z0-9_]{1,88}",code) else "DESKTOP_ACTION_FAILED"}
             success = False

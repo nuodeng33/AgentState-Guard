@@ -1,0 +1,121 @@
+{
+  "date": "2026-12-27",
+  "scope": "Local Windows Core and production web assets with private synthetic fixtures. No user work database, real user messages or keys.",
+  "providers": [
+    "Local Codex app-server",
+    "DeepSeek Harness text-only ACP"
+  ],
+  "parallel": {
+    "lead": "DSH",
+    "workers": [
+      "Codex / classic Notepad",
+      "Codex / offline Chrome"
+    ],
+    "same_label": true,
+    "unselected_member_started": false,
+    "completed_runs": 4,
+    "dispatch_intents": 4,
+    "saved_artifacts": 1,
+    "timeline": {
+      "DELIVERY": 1,
+      "REVIEW": 1,
+      "HANDOFF": 2,
+      "REPORT": 2,
+      "PROGRESS": 4,
+      "ASSIGNMENT": 2,
+      "INSTRUCTION": 1
+    },
+    "live_progress_observed": true,
+    "separate_workspaces": true,
+    "same_named_member_filter": true,
+    "pagination": true,
+    "observed_test_app_foreground_samples": 0,
+    "foreground_samples": 401,
+    "clipboard_sequence_unchanged": true,
+    "desktop_operations": [
+      [
+        "open",
+        "set_text",
+        "read",
+        "save"
+      ],
+      [
+        "open",
+        "fill",
+        "click",
+        "read"
+      ]
+    ],
+    "note": "The test asked each worker for public progress. Providers choose how many messages to send."
+  },
+  "serial": {
+    "lead": "Codex",
+    "workers": [
+      "Codex / read-only file",
+      "DSH / text review"
+    ],
+    "completed_runs": 4,
+    "dispatch_intents": 4,
+    "saved_artifacts": 1,
+    "timeline": {
+      "DELIVERY": 1,
+      "REVIEW": 1,
+      "HANDOFF": 3,
+      "REPORT": 2,
+      "ASSIGNMENT": 2,
+      "PROGRESS": 1,
+      "INSTRUCTION": 1
+    },
+    "edges": [
+      "reader to DSH",
+      "reader to lead",
+      "DSH to lead"
+    ],
+    "unknown_file_marker_reached_DSH_and_final_result": true,
+    "setup_time": "14:45",
+    "start_time": "15:20"
+  },
+  "ui": {
+    "browser": "Isolated headless Chrome on Windows",
+    "viewports": [
+      [
+        1490,
+        945
+      ],
+      [
+        390,
+        844
+      ]
+    ],
+    "handoff_source_and_destination_opens": 8,
+    "levels_observed_per_parallel_worker": {
+      "reports": 3,
+      "with_actions": 15,
+      "with_receipts": 24
+    },
+    "card_entry": true,
+    "menu_entry": true,
+    "transfers_filter": true,
+    "scroll_focus_restored": true,
+    "opened_saved_version": true
+  },
+  "checks": {
+    "web_passed": 618,
+    "windows": {
+      "passed": 1927,
+      "skipped": 32
+    },
+    "optional_onnx_model": {
+      "passed": 1,
+      "skipped": 0
+    },
+    "ubuntu_targeted_passed": 142,
+    "local_workflow": "PASS",
+    "pending_instruction": "PASS"
+  },
+  "limits": [
+    "No private thought stream. No human read receipt. Missing message phases are not inferred.",
+    "Timeline and run links were exercised in a local browser against Core. No touch hardware or general third-party desktop control was tested.",
+    "Local archive and Codex archive are separate. Two native archive requests after a revision conflict were unconfirmed by ASG. The corresponding test threads were archived and verified independently in Codex."
+  ]
+}

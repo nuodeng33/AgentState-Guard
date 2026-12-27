@@ -2,11 +2,21 @@
 
 Local-first environment state guard for AI development environments.
 
+## 2026-12-27 · 执行详情与协作记录
+
+[打开 Windows x64 构建](https://github.com/nuodeng33/AgentState-Guard/actions/workflows/desktop-windows.yml?query=branch%3Amain+is%3Asuccess) · [使用说明](docs/WORK_TIMELINE_20261227.md) · [本机联测](docs/verification/WORK_TIMELINE_20261227.json)
+
+工作主卡右上角打开「协作记录」，选一名成员，或点「只看分工与交接」。每条交接都能核对发送方原文和接收方运行。阶段卡上，进行中的任务点「查看进度」，已结束的任务点「执行详情」。面板里可切换「只看汇报」「含操作」「加上回执」。
+
+Windows 本机分别跑过 DSH 带队的双桌面并行任务，以及 Codex 带队、另一名 Codex 读取文件再交给 DSH 核对的串行任务。成员同名时可按提供方和会话尾号区分。旧记录缺少阶段标签时按普通输出显示。
+
+登录 GitHub，选择上方最新成功的 Windows 构建，在 Artifacts 下载 `AgentState-Guard-Windows-x64-MSI`，解压后运行 MSI。以下日期条目保留各自的历史安装包和验证记录。
+
 ## 2026-12-27 · 独立后台桌面与 Codex 对话整理
 
 [下载 Windows x64 安装包](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279/artifacts/17930857780) · [Windows 安装和启动检查](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279) · [Core CI](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488035) · [实机验收记录](docs/verification/WORK_PRIVATE_DESKTOP_20261227.json)
 
-当前开发预览对应 `f3ff8a7`。登录 GitHub 下载 ZIP，解压后运行 MSI。升级前请等待工作结束并退出托盘中的 ASG。这个版本修正了刷新进程清单后误拦 Codex 的问题，工作卡、团队栏和后台桌面也会显示相同的会话尾号。
+此版开发预览对应 `f3ff8a7`。登录 GitHub 下载 ZIP，解压后运行 MSI。升级前请等待工作结束并退出托盘中的 ASG。这个版本修正了刷新进程清单后误拦 Codex 的问题，工作卡、团队栏和后台桌面也会显示相同的会话尾号。
 
 「会话管理」新建本机 Codex 成员时，可展开「后台桌面（可选）」，选经典记事本或离线浏览器。指定文件和成员后直接派工，或交给带队人分配。在任务卡点「查看桌面」可以看操作结果、缩放画面或结束本次桌面。关闭预览会让任务继续运行。
 

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiActionError, ApiRequestError, type ApiClient } from '../api/client';
 import { executionBase, normalizeRunEvent, runIsActive, type ExecutionPage, type ProtectionScope, type RunEvent } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
 import type { WorkRunOutput, WorkSessionMemory } from './WorkSessions';
+import { deliveryEvents, publicText } from './runJournalRows';
 import type { WorkArtifactRef } from '../pages/workContentTypes';
 import './WorkDelivery.css';
 
@@ -69,10 +70,10 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
   const callbacks = useRef({ onClose, onRevision, onChanged }); callbacks.current = { onClose, onRevision, onChanged };
   const decisionKey = `${workId}:delivery:submission:${selectedId ?? ''}`;
   const context = useRef(''); context.current = `${draftKey}:${selectedId ?? ''}`;
-  const textEvents = outputEvents.filter(event => event.kind === 'TEXT' && typeof event.payload.text === 'string');
+  const textEvents = useMemo(()=>deliveryEvents(outputEvents),[outputEvents]);
   const selected = submissions.find(item => item.id === selectedId);
   const selectedRecord = useRef<HTMLElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (visible && tab==='records' && initialSubmission && selected?.id===initialSubmission) {
       selectedRecord.current?.focus({preventScroll:true});
       selectedRecord.current?.scrollIntoView?.({block:'start'});
@@ -91,6 +92,7 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
   const runReady = Boolean(output && !runIsActive(output.run.status) && output.run.requirement_version === requirementVersion);
   const safeError = (err: unknown) => {
     const reason = err instanceof ApiActionError || err instanceof ApiRequestError ? code(err.reasonCode) : '';
+    if (reason === 'RUN_OUTPUT_INCOMPLETE') return label('The output is incomplete. Select the verified excerpts before saving.', '输出不完整，请先勾选已核对的片段再保存。');
     if (reason === 'SUBMISSION_APPROVED_REVIEW_REQUIRED') return label('The latest review must approve this submission; reload the record.', '这份提交的最近一次复核尚未通过，请刷新记录。');
     return `${label('The action was not confirmed. Your draft is preserved.', '操作尚未确认，草稿已保留。')}${reason ? ` ${reason}` : ''}`;
   };
@@ -314,9 +316,16 @@ export default function WorkDelivery({ client, workId, revision, requirementVers
           <label>{label('Artifact title', '成果标题')}<input required maxLength={200} value={draft.title} onChange={event => updateDraft({ title: event.target.value })} /></label>
           <fieldset className="work-delivery-modes"><legend>{label('Output source', '输出来源')}</legend>
             <label><input type="radio" name={`output-source-${workId}`} checked={draft.mode === 'original'} onChange={() => updateDraft({ mode: 'original' })} />{label('Original output', '原始输出')}</label>
-            <label><input type="radio" name={`output-source-${workId}`} checked={draft.mode === 'edited'} onChange={() => updateDraft({ mode: 'edited', body: draft.body || textEvents.map(event => event.payload.text).join('') })} />{label('Edited output', '用户编辑输出')}</label>
+            <label><input type="radio" name={`output-source-${workId}`} checked={draft.mode === 'edited'} onChange={() => updateDraft({ mode: 'edited',
+              body: draft.body || publicText(textEvents.filter(event => !event.progress).map(event => event.text).join('')) })} />{label('Edited output', '用户编辑输出')}</label>
           </fieldset>
-          <div className="work-delivery-events">{textEvents.map(event => <label className="work-delivery-check" key={event.seq}><input type="checkbox" aria-label={`${label('Output event', '输出事件')} ${event.seq}`} disabled={draft.eventSeqs.length >= 1000 && !draft.eventSeqs.includes(event.seq)} checked={draft.eventSeqs.includes(event.seq)} onChange={change => updateDraft({ eventSeqs: change.target.checked ? [...draft.eventSeqs, event.seq] : draft.eventSeqs.filter(seq => seq !== event.seq) })} /><span><small>TEXT · {event.seq}</small><span>{String(event.payload.text)}</span></span></label>)}</div>
+          <div className="work-delivery-events">{textEvents.map(event => <label className="work-delivery-check" key={event.seq}>
+            <input type="checkbox" aria-label={`${label('Output event', '输出事件')} ${event.seq}`}
+              disabled={draft.eventSeqs.length >= 1000 && !draft.eventSeqs.includes(event.seq)} checked={draft.eventSeqs.includes(event.seq)}
+              onChange={change => updateDraft({ eventSeqs: change.target.checked ? [...draft.eventSeqs, event.seq] : draft.eventSeqs.filter(seq => seq !== event.seq) })} />
+            <span><small>{event.progress ? label('Progress', '阶段汇报') : event.phase==='final_answer' ? label('Final reply', '最终回复') : label('Output','执行输出')} · {event.seq}</small>
+              <span>{event.text}</span></span>
+          </label>)}</div>
           {!textEvents.length && <p>{label('No original text output loaded', '未载入原始文本输出')}</p>}
           {outputMore && <button type="button" disabled={outputLoading} onClick={() => void loadOutput()}>{label('Load more output', '加载更多输出')}</button>}
           {draft.mode === 'edited' && <label>{label('Edited content', '编辑后的内容')}<textarea required rows={7} maxLength={100000} value={draft.body} onChange={event => updateDraft({ body: event.target.value })} /></label>}

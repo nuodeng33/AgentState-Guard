@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {ApiActionError, type ApiClient} from '../api/client';
+import {ApiActionError, ApiRequestError, type ApiClient} from '../api/client';
 import type { ExecutionRun, WorkSession } from '../api/execution';
+import type { WorkTeam } from '../api/team';
 import WorkSessions, { createWorkSessionMemory } from './WorkSessions';
 import WorkPage from '../pages/WorkPage';
 
@@ -262,6 +263,22 @@ describe('Codex thread archive and restore',()=>{
 });
 
 describe('work session management', () => {
+  it('retries a list timeout once without suggesting the roster is empty or sending a command',async()=>{
+    const {props,get,post}=fixture();
+    const original=get.getMockImplementation()!;
+    let attempts=0;
+    get.mockImplementation(async path=>{
+      if(path.includes('/sessions?') && ++attempts<=2)throw new ApiRequestError('Timeout',null,'API_REQUEST_TIMEOUT');
+      return original(path);
+    });
+    render(<WorkSessions {...props} visible/>);
+    await screen.findByText(/Loading sessions timed out/);
+    expect(screen.queryByText('No managed sessions')).toBeNull();
+    expect(attempts).toBe(2);
+    fireEvent.click(screen.getByRole('button',{name:'Reload sessions'}));
+    await screen.findByRole('button',{name:/CODEX.*native-a/});
+    expect(post).not.toHaveBeenCalled();
+  });
   it('accepts a background-startable session without a separate manual reconnect',async()=>{
     const f=fixture();
     const original=f.get.getMockImplementation()!;
@@ -565,6 +582,80 @@ describe('work session management', () => {
     expect(screen.getByText('3 · TOOL').parentElement?.textContent).toContain('Read file');
     fireEvent.click(screen.getByRole('button', { name: 'Prepare delivery' }));
     expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ events: entries }));
+  });
+
+  it('opens a historical receipt by sequence even for a disconnected session without streaming',async()=>{
+    const {props,get,stream}=fixture({...execution(),last_seq:721});
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.endsWith('/sessions/a'))return {...session('a'),state:'DISCONNECTED',
+        capabilities:{...session('a').capabilities,stream:false}};
+      if(path.includes('/runs/run-a/events?'))return {items:path.includes('after=0&') ?
+        [{seq:3,type:'DISPATCH_ACCEPTED',payload:{},observed_at:'now'}] :
+        [{seq:721,type:'TEXT',payload:{text:'Latest reply'},observed_at:'now'}],has_more:false};
+      return original(path);
+    });
+    render(<WorkSessions {...props} target={{sessionId:'a',runId:'run-a',eventSeq:3}}/>);
+    const receipt=await screen.findByText('Dispatch acknowledged');
+    expect(receipt.closest('article')?.dataset.located).toBe('true');
+    expect(stream).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledWith('/api/v1/works/work-a/runs/run-a/events?after=221&limit=100');
+    fireEvent.click(screen.getByRole('button',{name:/Jump to latest/}));
+    expect(await screen.findByText('Latest reply')).toBeTruthy();
+  });
+
+  it('uses the matching team stage and offers a direct return from a collaboration history target',async()=>{
+    const {props,get}=fixture({...execution(),input_summary:'You are the selected lead performing the final review.'});
+    const original=get.getMockImplementation()!;
+    get.mockImplementation(async path=>{
+      if(path.endsWith('/sessions/a'))return {...session('a'),nickname:'Lead reader'};
+      if(path.includes('/events?'))return {items:[{seq:4,type:'DISPATCH_ACCEPTED',payload:{},observed_at:'now'}],has_more:false};
+      return original(path);
+    });
+    const team:WorkTeam={id:'team',revision:1,state:'COMPLETED',phase:'FINISHED',goal:'Check',
+      criteria:'Done',round:2,max_rounds:2,requirement_version:3,lead_session_id:'a',session_ids:['a','b'],
+      sharing_enabled:false,result:null,can_resume:false,steps:[{task_id:'review',session_id:'a',run_id:'run-a',
+        title:'Check tickets',kind:'REVIEW',round:2,state:'COMPLETED',depends_on:[]}]};
+    render(<WorkSessions {...props} target={{sessionId:'a',runId:'run-a',eventSeq:4}} team={team}/>);
+    await screen.findByRole('heading',{name:'Execution detail · Lead reader'});
+    expect(screen.getByRole('region',{name:'Session management'})).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Close session management'})).toBeTruthy();
+    expect(screen.getByText('Round 2 · Review · Check tickets')).toBeTruthy();
+    expect(screen.queryByText(/You are the selected lead/)).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Back to collaboration history'}));
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+
+  it('does not carry selected events or late stream messages across runs on the same session',async()=>{
+    const {props,get,stream}=fixture();
+    const original=get.getMockImplementation()!;
+    const previous={...execution('RUNNING'),id:'previous'};
+    const current={...execution(),id:'current'};
+    get.mockImplementation(async path=>{
+      if(path.includes('/sessions/a/runs?'))return {items:[current,previous],has_more:false};
+      if(path.endsWith('/runs/previous'))return previous;
+      if(path.endsWith('/runs/current'))return current;
+      if(path.includes('/events?'))return {items:[],has_more:false};
+      return original(path);
+    });
+    let late!:(r:Response)=>void;
+    const event=(body:string)=>eventResponse('id: 1\ndata: '+JSON.stringify({
+      seq:1,kind:'TEXT',payload:{item_id:'same',text:body,phase:'final_answer'},created_at:'now'})+'\n\n');
+    stream.mockImplementationOnce(()=>new Promise(resolve=>{late=resolve;}))
+      .mockResolvedValueOnce(event('New answer'));
+    const deliver=vi.fn();
+    const view=render(<WorkSessions {...props} onDelivery={deliver} target={{sessionId:'a',runId:'previous'}}/>);
+    await waitFor(()=>expect(stream).toHaveBeenCalledOnce());
+    view.rerender(<WorkSessions {...props} onDelivery={deliver} target={{sessionId:'a',runId:'current',eventSeq:1}}/>);
+    await screen.findByText('New answer');
+    await act(async()=>late(event('Old answer')));
+    expect(screen.queryByText('Old answer')).toBeNull();
+    expect(screen.getByText('New answer').closest('article')?.dataset.located).toBe('true');
+    expect(screen.getAllByRole('button',{name:'Prepare delivery'})).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button',{name:'Prepare delivery'}));
+    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({events:[
+      expect.objectContaining({payload:expect.objectContaining({text:'New answer'})}),
+    ]}));
   });
 
   it('detaches output on closing the panel without stopping execution', async () => {

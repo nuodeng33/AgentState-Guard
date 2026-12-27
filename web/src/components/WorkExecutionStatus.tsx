@@ -4,7 +4,7 @@ import { executionBase, runIsActive, type RunStatus } from '../api/execution';
 import { useI18n } from '../i18n/I18nProvider';
 import { formatDateTime } from '../i18n/format';
 
-export type ExecutionTarget = { sessionId: string; runId: string };
+export type ExecutionTarget = { sessionId: string; runId: string; eventSeq?: number };
 export type WorkRunActivity = { id: string; session_id: string; task_id?: string | null; state: RunStatus; provider: string;
   nickname?: string; source_id?: string; requirement_version: number; updated_at: string };
 type Summary = { work_id: string; requirement_version: number; work_revision: number;

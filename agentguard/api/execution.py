@@ -43,7 +43,7 @@ def execution_router(runtime, planner=lambda: None):
     root = APIRouter(prefix='/api/v1/works/{work_id}')
     router = APIRouter(prefix='/sessions')
     journal_reads = {'sessions', 'session', 'run', 'runs', 'events', 'team_status',
-                     'execution_summary', 'stage_plan', 'context_sharing'}
+                     'execution_summary', 'stage_plan', 'context_sharing', 'timeline'}
 
     def invoke(method, *args, write=False, **kwargs):
         try:
@@ -67,6 +67,15 @@ def execution_router(runtime, planner=lambda: None):
     @root.get('/context-sharing')
     def sharing(work_id: UUID):
         return invoke('context_sharing', str(work_id))
+
+    @root.get('/timeline')
+    def timeline(work_id: UUID, session_id: UUID | None = None,
+                 before: str | None = Query(None, min_length=1, max_length=800),
+                 limit: int = Query(40, ge=1, le=100), transfers_only: bool = False):
+        result = invoke('timeline', str(work_id), str(session_id) if session_id else None, before, limit, transfers_only)
+        if isinstance(result, dict):
+            return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+        return result
 
     @root.get('/stage-plan')
     def stage_plan(work_id: UUID):

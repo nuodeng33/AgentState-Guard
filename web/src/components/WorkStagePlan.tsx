@@ -91,6 +91,7 @@ export default function WorkStagePlan({client,workId,version,revision,visible,sh
     STAGE_PLAN_ALREADY_ACTIVE:l('This work already has an active plan.','此工作已有执行中的计划。'),
     STAGE_PLAN_TASK_MISMATCH:l('Choose a session bound to this task or to the whole work.','请选择负责此任务或整个工作的会话。'),
     STAGE_PLAN_DEPENDENCY_MISSING:l('Include the unfinished prerequisites.','请选入尚未完成的前置任务。'),
+    STAGE_PLAN_OUTPUT_INCOMPLETE:l('The previous output is incomplete. Check the original run before sharing it.', '前一步的输出不完整，派发已暂停。请先核对原始执行记录。'),
     STAGE_PLAN_INPUT_CHANGED:l('The assignments changed. Review the plan again.','分工条件已变动，请重新核对计划。'),
     STAGE_PLAN_REVOKED:l('Future dispatches have been revoked.','后续派工已撤销。'),
     WORK_REQUIREMENT_CHANGED:l('The requirement changed. Review the new version.','工作要求已更新，请核对新版本。'),

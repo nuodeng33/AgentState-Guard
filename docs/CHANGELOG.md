@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-27 — Run details and team communication history
+
+- Open a stage to review public updates, plan changes, tool activity and receipts. The work card now links to a timeline with member and transfer filters.
+- Follow an assignment or handoff to its original message and receiving run. A dependency alone does not count as a transfer. A dispatch receipt confirms acceptance by the runtime.
+- Codex messages use public phase annotations. DSH output uses its message boundaries when available. Automatic handoffs and default output saves exclude identified progress. Incomplete output requires explicit review.
+- Verified parallel work under a DSH lead and a serial Codex → DSH handoff under a Codex lead on Windows. [Usage and verification](WORK_TIMELINE_20261227.md)
+
 ## 2026-12-27 — Private application sessions and Codex conversations
 
 - [Windows x64 build f3ff8a7](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279/artifacts/17930857780) · [Desktop Windows](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488279) · [Core CI](https://github.com/nuodeng33/AgentState-Guard/actions/runs/51995488035) · [Verification report](verification/WORK_PRIVATE_DESKTOP_20261227.json)

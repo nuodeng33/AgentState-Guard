@@ -233,24 +233,28 @@ class StagePlanMixin:
         dependencies = json.loads(row[0])
         for dep in dependencies:
             finished = conn.execute(
-                "SELECT run_id,requirement_version FROM work_stage_completions WHERE work_id=? AND task_id=?",
+                """SELECT c.run_id,c.requirement_version,r.output_truncated
+                FROM work_stage_completions c
+                LEFT JOIN work_runs r ON r.id=c.run_id AND r.work_id=c.work_id
+                WHERE c.work_id=? AND c.task_id=?""",
                 (work_id, dep),
             ).fetchone()
             if not finished:
                 raise WorkError("STAGE_PLAN_DEPENDENCY_MISSING")
             ref = {"task_id": dep, "run_id": finished[0], "requirement_version": finished[1]}
             if share and finished[0] and len(prior) < 32:
+                if finished[2]:
+                    raise WorkError("STAGE_PLAN_OUTPUT_INCOMPLETE")
                 # Last text chunks retain their original sequence and digests.
                 budget = min(2400, 6000 // len(dependencies))
-                text = conn.execute(
-                    """SELECT seq, json_extract(payload_json,'$.item_id'), substr(json_extract(payload_json,'$.text'),-?),
-                        payload_digest FROM work_run_events WHERE run_id=? AND type='TEXT' ORDER BY seq DESC LIMIT 64""",
-                    (budget, finished[0]),
-                ).fetchall()
+                from .team_protocol import answer_events
+                text = answer_events(conn, finished[0])[-64:]
                 chunks = []
-                for seq, item, body, sha in text:
+                for seq, raw, sha in reversed(text):
                     if budget <= 0:
                         break
+                    payload = json.loads(raw)
+                    item, body = payload.get("item_id"), payload["text"]
                     part = body[-budget:]
                     chunks.append({"seq": seq, "item_id": item, "text": part, "digest": sha})
                     budget -= len(part)
