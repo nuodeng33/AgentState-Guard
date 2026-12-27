@@ -1344,8 +1344,14 @@ def create_app(
 
     # --- Catch-all: serve SPA for non-API paths ---
     from fastapi.responses import HTMLResponse
+    from fastapi.staticfiles import StaticFiles
 
     web_static = HERE.parent / "web_static"
+    assets = web_static / "assets"
+    # Only the build's public assets are addressable by URL. The SPA fallback
+    # always reads the same index, irrespective of the client-side route.
+    if assets.is_dir() and assets.resolve() == web_static.resolve() / "assets":
+        app.mount("/assets", StaticFiles(directory=assets, follow_symlink=False), name="assets")
 
     @app.get("/{full_path:path}")
     async def spa_fallback(full_path: str):
@@ -1364,27 +1370,8 @@ def create_app(
         if not web_static.is_dir():
             return JSONResponse({"error": "Frontend not built"}, status_code=404)
         html = web_static / "index.html"
-        if html.is_file():
-            content = html.read_bytes()
-            media_type = "text/html; charset=utf-8"
-            if full_path and not full_path.startswith("api/"):
-                # Try exact static file match
-                static_file = (web_static / full_path).resolve()
-                if static_file.is_file() and str(static_file).startswith(
-                    str(web_static.resolve())
-                ):
-                    content = static_file.read_bytes()
-                    suffix = static_file.suffix.lower()
-                    ext_map = {
-                        ".js": "text/javascript",
-                        ".css": "text/css",
-                        ".json": "application/json",
-                        ".png": "image/png",
-                        ".svg": "image/svg+xml",
-                        ".ico": "image/x-icon",
-                    }
-                    media_type = ext_map.get(suffix, "application/octet-stream")
-            return HTMLResponse(content=content, media_type=media_type)
+        if html.is_file() and not html.is_symlink():
+            return HTMLResponse(content=html.read_bytes())
         return JSONResponse({"error": "Not found"}, status_code=404)
 
     return app

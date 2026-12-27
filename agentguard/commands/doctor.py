@@ -77,8 +77,8 @@ def doctor(config: dict) -> list[dict[str, object]]:
         try:
             r = run_command(["node", "--version"], timeout=5)
             results.append(_ok("node", f"Node {r.stdout}" if r.success else "Node version unavailable"))
-        except (OSError, RuntimeError, ValueError) as e:
-            results.append(_fail("node", str(e)))
+        except (OSError, RuntimeError, ValueError):
+            results.append(_fail("node", "Node.js version check failed"))
     else:
         results.append(_fail("node", "Node.js not found"))
 
@@ -133,8 +133,8 @@ def _check_tool(results: list, name: str, cmd: list) -> None:
                 results.append(_warn(name, f"{cmd[0]} version unavailable"))
         except FileNotFoundError:
             results.append(_fail(name, f"{cmd[0]} not found"))
-        except (OSError, RuntimeError, ValueError) as e:
-            results.append(_fail(name, str(e)))
+        except (OSError, RuntimeError, ValueError):
+            results.append(_fail(name, f"{cmd[0]} version check failed"))
     else:
         results.append(_warn(name, f"{cmd[0]} not found"))
 

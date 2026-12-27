@@ -5,6 +5,7 @@
 - Open a stage to review public updates, plan changes, tool activity and receipts. The work card now links to a timeline with member and transfer filters.
 - Follow an assignment or handoff to its original message and receiving run. A dependency alone does not count as a transfer. A dispatch receipt confirms acceptance by the runtime.
 - Codex messages use public phase annotations. DSH output uses its message boundaries when available. Automatic handoffs and default output saves exclude identified progress. Incomplete output requires explicit review.
+- The desktop server serves public files under `/assets` and uses a fixed index for Work routes. Tool checks and pairing conflicts return stable error messages without local exception details.
 - Verified parallel work under a DSH lead and a serial Codex → DSH handoff under a Codex lead on Windows. [Usage and verification](WORK_TIMELINE_20261227.md)
 
 ## 2026-12-27 — Private application sessions and Codex conversations

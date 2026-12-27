@@ -342,7 +342,7 @@ class DeviceLinkGateway:
         try:
             session.cancel()
         except ValueError as error:
-            raise DeviceLinkError(409, "PAIR_STATE_CONFLICT", str(error)) from error
+            raise DeviceLinkError(409, "PAIR_STATE_CONFLICT", "Pairing cannot be cancelled") from error
         self._invalidate_pairing(session_id)
         return {"session_id": session_id, "state": session.state.value}
 
@@ -421,13 +421,13 @@ class DeviceLinkGateway:
         if not confirm:
             try:
                 session.reject()
-            except ValueError as e:
-                return {"error": str(e), "code": 409}
+            except ValueError:
+                return {"error": "Pairing cannot be rejected", "code": 409}
             return {"state": session.state.value}
         try:
             session.confirm()
-        except ValueError as e:
-            return {"error": str(e), "code": 409}
+        except ValueError:
+            return {"error": "Pairing cannot be confirmed", "code": 409}
         return {"state": session.state.value}
 
     @_serialized
