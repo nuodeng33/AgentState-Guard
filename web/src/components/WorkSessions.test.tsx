@@ -263,6 +263,60 @@ describe('Codex thread archive and restore',()=>{
 });
 
 describe('work session management', () => {
+  it.each(['recover', 'timeout', 'hide', 'switch'])('bounds the first detail timeout and only rereads the selected run (%s)', async mode => {
+    vi.useFakeTimers();
+    try {
+      const { props, get, post, stream } = fixture(execution());
+      const original = get.getMockImplementation()!;
+      let attempts = 0;
+      get.mockImplementation(async path => {
+        if (path.endsWith('/runs/run-a') && (++attempts === 1 || mode === 'timeout'))
+          throw new ApiRequestError('API request timed out', null, 'API_REQUEST_TIMEOUT');
+        if (path.endsWith('/runs/another')) return { ...execution(), id:'another' };
+        return original(path);
+      });
+      const target = { sessionId:'a', runId:'run-a' };
+      const view = render(<WorkSessions {...props} target={target}/>);
+      await act(async () => {});
+      await act(async () => { await vi.advanceTimersByTimeAsync(599); });
+      expect(attempts).toBe(1);
+      expect(view.container.querySelector('.work-sessions-error')).toBeNull();
+      if (mode === 'hide') view.rerender(<WorkSessions {...props} target={target} visible={false}/>);
+      if (mode === 'switch') view.rerender(<WorkSessions {...props} target={{ ...target, runId:'another' }}/>);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      if (mode === 'recover') expect(screen.getByLabelText('Execution detail')).toBeTruthy();
+      if (mode === 'timeout') expect(screen.getByText(/Loading execution details timed out/)).toBeTruthy();
+      if (mode === 'switch') expect(stream.mock.calls[0][0]).toContain('/runs/another/events');
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(attempts).toBe(mode === 'hide' || mode === 'switch' ? 1 : 2);
+      expect(stream).toHaveBeenCalledTimes(mode === 'recover' || mode === 'switch' ? 1 : 0);
+      expect(post).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+  it('recovers a timed-out receipt refresh without restarting the stream or sending guidance', async () => {
+    vi.useFakeTimers();
+    try {
+      const { props, get, post, stream } = fixture(execution('RUNNING'));
+      const original = get.getMockImplementation()!;
+      let attempts = 0;
+      get.mockImplementation(async path => {
+        if (path.endsWith('/runs/run-a') && ++attempts === 2)
+          throw new ApiRequestError('API request timed out', null, 'API_REQUEST_TIMEOUT');
+        return original(path);
+      });
+      stream.mockImplementationOnce(async () => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('id: 1\ndata: {"seq":1,"type":"STEER_ACCEPTED","payload":{"request_id":"already-sent"},"observed_at":"now"}\n\n'));
+      } }), { headers: { 'Content-Type':'text/event-stream' } }));
+      const view = render(<WorkSessions {...props} target={{ sessionId:'a', runId:'run-a' }}/>);
+      await act(async () => {});
+      expect(attempts).toBe(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(attempts).toBe(3);
+      expect(view.container.querySelector('.work-sessions-error')).toBeNull();
+      expect(stream).toHaveBeenCalledOnce();
+      expect(post).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
   it('retries a list timeout once without suggesting the roster is empty or sending a command',async()=>{
     const {props,get,post}=fixture();
     const original=get.getMockImplementation()!;
@@ -711,19 +765,33 @@ describe('work session management', () => {
       baseline_id: 'before', version_id: 'after', reason_code: null, attribution: 'UNATTRIBUTED' } });
     const existing = get.getMockImplementation()!;
     get.mockImplementation(async path => {
-      if (path.includes('/versions?')) return { items: [
-        { id: 'before', details_included: true, files: [{ file_id: 'file', relative_path: 'src/main.ts', content_digest: 'old', category: 'restorable' }] },
-        { id: 'after', details_included: true, files: [{ file_id: 'file', relative_path: 'src/main.ts', content_digest: 'new', category: 'restorable' }] },
-      ] };
+      if (path==='/api/v1/works/work-a/runs/run-a/file-changes?session_id=a&scope_id=scope') return {
+        work_id:'work-a',session_id:'a',run_id:'run-a',scope_id:'scope',baseline_id:'before',version_id:'after',
+        coverage:{restorable:1,audit_only:0,excluded:0,unreachable:0},attribution:'UNATTRIBUTED',
+        files:[{file_id:'file',relative_path:'src/main.ts',change:'MODIFIED',category:'restorable'}]};
       if (path.includes('/files/file/diff?')) return { text_diff: '- before\n+ after' };
       return existing(path);
     });
-    render(<WorkSessions {...props} />); await openSession();
+    const recover=vi.fn();
+    render(<WorkSessions {...props} onRecoverFiles={recover}/>); await openSession();
     fireEvent.click(await screen.findByRole('button', { name: 'View recorded changes' }));
+    fireEvent.click(screen.getByRole('button',{name:'Review changes and roll back'}));
+    expect(recover).toHaveBeenCalledWith({work_id:'work-a',session_id:'a',run_id:'run-a',scope_id:'scope',baseline_id:'before',version_id:'after'});
     fireEvent.click(await screen.findByRole('button', { name: 'src/main.ts' }));
     expect(await screen.findByText(/before.*after/)).toBeTruthy();
     expect(get).toHaveBeenCalledWith('/api/v1/protection/scopes/scope/files/file/diff?before=before&after=after');
     expect(screen.getByText(/Attribution unconfirmed/)).toBeTruthy();
+  });
+
+  it('hides recovery for a summary even when the retained result names two versions', async () => {
+    const { props } = fixture({ ...execution(), history_status:'SUMMARY_ONLY',
+      file_result: { status:'AVAILABLE', scope_id:'scope', baseline_id:'before', version_id:'after',
+        reason_code:null, attribution:'UNATTRIBUTED' } });
+    render(<WorkSessions {...props} onRecoverFiles={vi.fn()}/>);
+    await openSession();
+    expect(await screen.findByText('Only the summary remains')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'Review changes and roll back'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'View recorded changes'})).toBeNull();
   });
 
   it('keeps the work core and old return path when session management opens from more actions', async () => {

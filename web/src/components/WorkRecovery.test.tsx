@@ -303,3 +303,78 @@ describe('native file recovery', () => {
   });
 
 });
+
+const target = { work_id:'market', session_id:'writer', run_id:'draft', scope_id:'scope-a', baseline_id:'before', version_id:'after' };
+function forRun() {
+  const base = fixture();
+  const read = base.get.getMockImplementation()!;
+  const facts = {
+    ...target, environment:'NATIVE', scope_status:'PROTECTED', source_id:'local', attribution:'UNATTRIBUTED',
+    baseline_at:'2026-12-27T04:00:00Z', captured_at:'2026-12-27T04:30:00Z',
+    coverage:{ restorable:3, excluded:0, audit_only:1, unreachable:0 },
+    files:[{ ...file('A'), change:'MODIFIED', permissions_changed:true },
+      { ...file('B'), change:'ADDED' }, { ...file('C'), change:'PERMISSIONS', permissions_changed:true }],
+  };
+  base.get.mockImplementation(async path => path==='/api/v1/works/market/runs/draft/file-changes?session_id=writer&scope_id=scope-a' ?
+    facts : read(path));
+  const post = base.post.getMockImplementation()!;
+  base.post.mockImplementation(async (path,body) => {
+    const result = await post(path,body);
+    if (!path.endsWith('/previews')) return result;
+    return { ...(result as object), mode:(body as {mode:string}).mode, affected_work_ids:['market','other'] };
+  });
+  return { ...base, facts, props:{ ...base.props, target, workTitle:'Market review' } };
+}
+
+describe('run file rollback', () => {
+  it('starts unselected, binds the original run and requires a new preview after changing permissions', async () => {
+    const { props,post,get } = forRun();
+    render(<WorkRecovery {...props}/>);
+    const first = await screen.findByRole('checkbox',{name:'A.txt'});
+    const rights = screen.getByRole('checkbox',{name:/Also restore earlier permissions/});
+    const only = screen.getByRole('checkbox',{name:'C.txt'}) as HTMLInputElement;
+    const submit = screen.getByRole('button',{name:'Preview rollback'}) as HTMLButtonElement;
+    expect(only.disabled).toBe(true);
+    expect(submit.disabled).toBe(true);
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByText('Added · will be deleted')).toBeTruthy();
+    fireEvent.click(first); fireEvent.click(submit);
+    await screen.findByRole('button',{name:'Confirm rollback'});
+    expect(post.mock.calls[0][1]).toEqual({scope_id:'scope-a', work_id:'market', session_id:'writer',
+      run_id:'draft', mode:'undo_run_content', file_ids:['A']});
+    expect(screen.getByText('Market review')).toBeTruthy();
+    expect(screen.getByText('other')).toBeTruthy();
+    fireEvent.click(rights);
+    expect(screen.queryByRole('button',{name:'Confirm rollback'})).toBeNull();
+    expect(only.disabled).toBe(false);
+    fireEvent.click(only); fireEvent.click(submit);
+    await screen.findByRole('button',{name:'Confirm rollback'});
+    expect(post.mock.calls[1][1]).toMatchObject({mode:'undo_run',file_ids:['A','C']});
+    fireEvent.click(rights);
+    expect(only.checked).toBe(false);
+    expect(screen.queryByRole('button',{name:'Confirm rollback'})).toBeNull();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls.some(([path])=>path.includes('/versions?'))).toBe(false);
+  });
+  it.each(['work_id','run_id','session_id','version_id','scope_id','baseline_id'] as const)(
+    'cannot use a response from another %s', async key => {
+      const { props,post,facts } = forRun();
+      facts[key]='unrelated';
+      render(<WorkRecovery {...props}/>);
+      await screen.findByRole('alert');
+      expect(screen.queryByRole('checkbox',{name:'A.txt'})).toBeNull();
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+  it('cannot confirm a substituted selection, even for a saved version in the same directory', async () => {
+    const { props, post }=forRun();
+    post.mockResolvedValueOnce({preview_id:'p', digest:'b'.repeat(64), status:'READY', scope_id:target.scope_id,
+      mode:'undo_run_content', expires_at:new Date(Date.now()+60000).toISOString(), selection:[file('B')]});
+    render(<WorkRecovery {...props}/>);
+    fireEvent.click(await screen.findByLabelText('A.txt'));
+    fireEvent.click(screen.getByRole('button',{name:'Preview rollback'}));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button',{name:'Confirm rollback'})).toBeNull();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});

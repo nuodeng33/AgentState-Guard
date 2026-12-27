@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from agentguard.api.r4_projection import R4ReadProjectionService
 from agentguard.api.server import create_app
 from agentguard.discovery import (
     CapabilityStatus,
@@ -56,6 +57,26 @@ def _client(root: Path) -> tuple[TestClient, dict[str, str]]:
     return client, {"X-Session-Token": token}
 
 
+def test_checkpoint_capabilities_before_first_snapshot_and_when_unavailable(tmp_path):
+    client, headers = _client(tmp_path)
+    empty = read_verified(client, "/api/v1/recovery", headers=headers).json()
+    assert empty["status"] == "EMPTY"
+    assert empty["capabilities"] == {
+        "create_checkpoint": True,
+        "test_restore": True,
+        "restore": False,
+    }
+    assert "PREVIEW_REQUIRED" in empty["limitations"]
+    assert "PRODUCT_CONFIG_TARGET_ONLY" not in empty["limitations"]
+
+    unavailable = R4ReadProjectionService.unavailable("recovery")
+    assert unavailable["capabilities"] == {
+        "create_checkpoint": False,
+        "test_restore": False,
+        "restore": False,
+    }
+
+
 def test_product_checkpoint_and_test_restore_require_preview_before_live_restore(tmp_path):
     client, headers = _client(tmp_path)
     target = tmp_path / "config" / "agentguard.toml"
@@ -96,6 +117,10 @@ def test_product_checkpoint_and_test_restore_require_preview_before_live_restore
     assert projection["test_restore_status"] == "VERIFIED_R2"
     assert projection["actual_restore_status"] != "VERIFIED"
     assert projection["recovery_verified"] is False
+    assert projection["capabilities"]["test_restore"] is True
+    assert projection["capabilities"]["restore"] is False
+    assert "PRODUCT_CONFIG_TARGET_ONLY" in projection["limitations"]
+    assert "PREVIEW_REQUIRED" in projection["limitations"]
 
 
 def test_product_recovery_rejects_caller_selected_authority(tmp_path):

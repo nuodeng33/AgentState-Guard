@@ -120,6 +120,10 @@ def test_empty_checkpoint_request_uses_active_host_workspace(tmp_path):
     assert projection["latest_checkpoint"]["workspace_id"] == body["workspace_id"]
     assert projection["latest_checkpoint"]["coverage"]["counts"] == body["coverage"]
     assert "PRODUCT_CONFIG_TARGET_ONLY" not in projection["limitations"]
+    assert "NOT_WHOLE_HOST_BACKUP" in projection["limitations"]
+    assert "PREVIEW_REQUIRED" in projection["limitations"]
+    assert projection["capabilities"]["test_restore"] is True
+    assert projection["capabilities"]["restore"] is False
 
     database = StateDB(product_state / "state.db")
     database.connect()

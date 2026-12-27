@@ -19,7 +19,7 @@ import {
   viewStatusTone,
 } from '../components/StateBadge';
 import { ViewGate } from '../components/ViewGate';
-import { useT } from '../i18n/I18nProvider';
+import { useI18n, useT } from '../i18n/I18nProvider';
 import { CreateCheckpointAction, RecoveryItemActions } from './RecoveryActions';
 
 export default function RecoveryPage({ client = apiClient }: { client?: ApiClient }) {
@@ -27,14 +27,7 @@ export default function RecoveryPage({ client = apiClient }: { client?: ApiClien
   const t = useT();
   return (
     <ViewGate state={state} label={t('nav.recovery')}>
-      {(data) => (
-        <div>
-          {client && data.capabilities?.create_checkpoint && (
-            <CreateCheckpointAction client={client} onChanged={state.reload} />
-          )}
-          <RecoveryViewBody data={data} actions={{ client, reload: state.reload }} />
-        </div>
-      )}
+      {(data) => <RecoveryViewBody data={data} actions={{ client, reload: state.reload }} />}
     </ViewGate>
   );
 }
@@ -66,12 +59,26 @@ export function RecoveryViewBody({
   /** Optional mutation seam; page-scope tests render read-only by default. */
   actions?: { client: ApiClient; reload: () => void };
 }) {
-  const t = useT();
+  const { t, locale } = useI18n();
+  const zh = locale === 'zh-CN';
+  const available = data.status === 'AVAILABLE' || data.status === 'EMPTY';
   const levelTone = recoveryLevelTone(data.recovery_level);
   const yesNo = (value: boolean) => (value ? t('common.yes') : t('common.no'));
 
   return (
     <div>
+      <section className="panel">
+        <h2 className="panel-title">{zh ? '检查点与隔离测试' : 'Checkpoints and isolated tests'}</h2>
+        <p>{zh
+          ? '测试恢复会在隔离目录验证检查点中的内容。原文件保持不变。检查点不包含完整系统或正在运行的程序。'
+          : 'Test Restore checks saved content in isolation and leaves live files unchanged. Checkpoints do not capture the entire system or running programs.'}</p>
+        <p>{zh
+          ? '要恢复工作文件，请在「我的工作」中打开对应工作，选择「文件 → 文件恢复」。选择仍有内容的受保护版本，预览差异后再确认。'
+          : 'To restore files, open the work in My work and choose File → File recovery. Select a retained version from a protected directory and preview the changes before confirming.'}</p>
+      </section>
+      {actions && available && data.capabilities?.create_checkpoint && (
+        <CreateCheckpointAction client={actions.client} onChanged={actions.reload} />
+      )}
       <AgentVerification verification={data.verification} />
       <div className="view-head">
         <StateBadge label={data.status} tone={viewStatusTone(data.status)} />
@@ -146,7 +153,8 @@ export function RecoveryViewBody({
 
       {data.items.length > 0 && <SectionHeader title={t('recovery.section.checkpoints')} />}
       {data.items.map((item) => (
-        <RecoveryCard key={item.checkpoint_id} item={item} yesNo={yesNo} actions={actions} />
+        <RecoveryCard key={item.checkpoint_id} item={item} yesNo={yesNo}
+          actions={available && data.capabilities?.test_restore ? actions : undefined} />
       ))}
 
       <EvidenceRefs refs={data.evidence_refs} />
@@ -188,16 +196,30 @@ function TrustedBaselinePanel({
   );
 }
 
+// Older Core versions omit the scope and per-category counts.
+type CheckpointDetails = RecoveryItem & {
+  scope_kind?: string;
+  workspace_id?: string | null;
+  coverage?: {
+    scan_complete?: boolean;
+    counts?: Partial<Record<'restorable' | 'audit_only' | 'excluded' | 'unreachable', number | null>> | null;
+  } | null;
+};
+
 function RecoveryCard({
   item,
   yesNo,
   actions,
 }: {
-  item: RecoveryItem;
+  item: CheckpointDetails;
   yesNo: (value: boolean) => string;
   actions?: { client: ApiClient; reload: () => void };
 }) {
-  const t = useT();
+  const { t, locale } = useI18n();
+  const zh = locale === 'zh-CN';
+  const workspace = item.scope_kind === 'HOST_WORKSPACE';
+  const counts = workspace && item.coverage?.counts;
+  const count = (value?: number | null) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : '—';
   const itemFailClosed =
     item.recovery_level === 'R0' ||
     item.status === 'EVIDENCE_INSUFFICIENT' ||
@@ -218,6 +240,20 @@ function RecoveryCard({
         </div>
       )}
       <KeyValueGrid>
+        <KeyValue k={zh ? '检查点范围' : 'Checkpoint scope'} v={workspace
+          ? (zh ? '工作区' : 'Workspace')
+          : item.scope_kind === 'PRODUCT_CONFIG' ? (zh ? '产品配置' : 'Product configuration')
+          : (zh ? '范围未知' : 'Unknown')} />
+        {workspace && <KeyValue k={zh ? '工作区标识' : 'Workspace ID'} v={orDash(item.workspace_id)} />}
+        {workspace && typeof item.coverage?.scan_complete === 'boolean' && (
+          <KeyValue k={zh ? '扫描完整' : 'Scan complete'} v={yesNo(item.coverage.scan_complete)} />
+        )}
+        {counts && <>
+          <KeyValue k={zh ? '已保存内容' : 'Content saved'} v={count(counts.restorable)} />
+          <KeyValue k={zh ? '仅审计' : 'Audit only'} v={count(counts.audit_only)} />
+          <KeyValue k={zh ? '已排除' : 'Excluded'} v={count(counts.excluded)} />
+          <KeyValue k={zh ? '无法访问' : 'Unreachable'} v={count(counts.unreachable)} />
+        </>}
         <KeyValue k={t('kv.executionDomain')} v={orDash(item.execution_domain_id)} />
         <KeyValue k={t('kv.r1Verified')} v={yesNo(item.r1_verified)} />
         <KeyValue k={t('kv.r2Verified')} v={yesNo(item.r2_verified)} />

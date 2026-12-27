@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import type { RecoveryItem, RecoveryView } from '../api/types';
+import { I18nProvider } from '../i18n/I18nProvider';
 import { RecoveryViewBody } from './RecoveryPage';
 
 function item(partial: Partial<RecoveryItem>): RecoveryItem {
@@ -47,7 +48,7 @@ const R3_UNTRUSTED: RecoveryView = {
   actual_restore_status: 'NOT_RUN',
   recovery_verified: false,
   verified_at: null,
-  capabilities: { create_checkpoint: true, test_restore: true, restore: true },
+  capabilities: { create_checkpoint: true, test_restore: true, restore: false },
   limitations: [],
 };
 
@@ -101,6 +102,33 @@ const DEGRADED: RecoveryView = {
   recovery_verified: false,
   verified_at: null,
 };
+
+describe('Recovery scope and file recovery guidance', () => {
+  it('shows the actual coverage per checkpoint and separates testing from workbench recovery', () => {
+    const workspace = {
+      ...item({}), scope_kind: 'HOST_WORKSPACE', workspace_id: 'workspace-123',
+      coverage: { scan_complete: false, counts: { restorable: 4, audit_only: 1, excluded: 0, unreachable: null } },
+    };
+    const config = { ...item({ checkpoint_id: 'cfg-1' }), scope_kind: 'PRODUCT_CONFIG' };
+    render(<I18nProvider systemLanguage="zh-CN">
+      <RecoveryViewBody data={{ ...R3_UNTRUSTED, items: [workspace, config] }} />
+    </I18nProvider>);
+    expect(screen.getByText(/隔离目录/)).toBeTruthy();
+    expect(screen.getByText(/文件 → 文件恢复/)).toBeTruthy();
+    expect(screen.getByText('工作区')).toBeTruthy();
+    expect(screen.getByText('workspace-123')).toBeTruthy();
+    expect(screen.getByText('产品配置')).toBeTruthy();
+    for (const [key, value] of [['扫描完整', '否'], ['已保存内容', '4'], ['仅审计', '1'], ['已排除', '0'], ['无法访问', '—']]) {
+      expect(screen.getByText(key).nextElementSibling?.textContent).toEqual(value);
+    }
+  });
+
+  it('does not infer a workspace or a configuration scope for a legacy record', () => {
+    render(<RecoveryViewBody data={R3_UNTRUSTED} />);
+    expect(screen.getByText('Checkpoint scope').nextElementSibling?.textContent).toBe('Unknown');
+    expect(screen.queryByText('Content saved')).toBeNull();
+  });
+});
 
 describe('RecoveryPage R3 vs Trusted Baseline separation', () => {
   it('shows R3 in the chain while Trusted Baseline stays NONE', () => {

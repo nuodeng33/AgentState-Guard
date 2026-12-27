@@ -2,6 +2,16 @@
 
 Local-first environment state guard for AI development environments.
 
+## 2026-12-27 · 中途引导、进度更新与按次回滚
+
+[最新 Windows x64 构建](https://github.com/nuodeng33/AgentState-Guard/actions/workflows/desktop-windows.yml?query=branch%3Amain+is%3Asuccess) · [操作说明与边界](docs/WORK_TIMELINE_20261227.md#中途引导) · [实测记录](docs/verification/WORK_GUIDANCE_20261227.json)
+
+- **临时改要求**　在运行中的阶段点「查看进度 → 引导当前任务」。支持的 Codex 能在原回合接收补充要求。可回到「协作记录」查看原文和回执。DSH 暂不支持中途引导。
+- **跟进协作**　执行详情跟随事件更新。打开的协作记录在运行期间约每秒检查一次新消息。断线时保留已读内容，消息未确认时可以核对回执。
+- **撤回文件改动**　在「执行详情 → 查看改动与回滚」核对目录、时间和差异，勾选文件后先预览再确认。默认保留已有文件的当前权限。检测到后续改动时停止覆盖。已成功的恢复操作也能预览撤销。
+
+保护范围限已登记目录内留有可用版本的文件。系统设置、已安装软件和外部服务不在恢复范围内。升级前等工作结束，再从托盘退出 ASG。登录 GitHub 打开上面的成功构建，在 Artifacts 下载 `AgentState-Guard-Windows-x64-MSI`。
+
 ## 2026-12-27 · 执行详情与协作记录
 
 [打开 Windows x64 构建](https://github.com/nuodeng33/AgentState-Guard/actions/workflows/desktop-windows.yml?query=branch%3Amain+is%3Asuccess) · [使用说明](docs/WORK_TIMELINE_20261227.md) · [本机联测](docs/verification/WORK_TIMELINE_20261227.json)

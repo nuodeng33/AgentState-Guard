@@ -19,6 +19,7 @@ import WorkAgents, { useWorkAgents, type WorkAgent } from './WorkAgents';
 import WorkSessions, { createWorkSessionMemory, type SessionSetup, type WorkRunOutput } from '../components/WorkSessions';
 import WorkDelivery from '../components/WorkDelivery';
 import WorkRecovery from '../components/WorkRecovery';
+import type { RunFileTarget } from '../api/recovery';
 import WorkEditor from '../components/WorkEditor';
 import WorkProtectionLinks from '../components/WorkProtectionLinks';
 import WorkBubbleGroup from '../components/WorkBubbleGroup';
@@ -155,6 +156,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget | null>(null);
   const [deliveryPanel, setDeliveryPanel] = useState(false);
   const [recoveryPanel, setRecoveryPanel] = useState(false);
+  const [runFiles, setRunFiles] = useState<RunFileTarget|null>(null);
   const [editor, setEditor] = useState<{ mode: 'work' | 'requirement' | 'task'; taskId?: string } | null>(null);
   const [linksPanel, setLinksPanel] = useState(false);
   const [deliveryOutput, setDeliveryOutput] = useState<WorkRunOutput | null>(null);
@@ -202,12 +204,21 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
     requestAnimationFrame(() => { if (deliveryOpener.current?.isConnected) deliveryOpener.current.focus(); else menuButton.current?.focus(); });
   }
   function openRecovery() {
+    setRunFiles(null);
     setRecoveryPanel(true); setSessionPanel(false); setDeliveryPanel(false);
     deliveryReturnsToSession.current = false;
     setAgentPanel(null); setRestOpen(false); setForm(null); setFocus(null); setMenuOpen(false);
   }
+  function recoverRunFiles(target:RunFileTarget) {
+    if (!sessionPanel || target.work_id!==workRef.current?.id) return;
+    setRunFiles(target); setRecoveryPanel(true);
+  }
   function closeRecovery() {
     setRecoveryPanel(false);
+    if (runFiles && runFiles.work_id===workRef.current?.id) {
+      setRunFiles(null);
+      return;
+    }
     requestAnimationFrame(() => menuButton.current?.focus());
   }
   const agentOpener = useRef<HTMLElement | null>(null);
@@ -325,7 +336,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       setDeskContents({ open: true, allTasks: false, allArtifacts: false });
       setAppearancePanel(null); setFocus(null); setLibraryOpen(false); setRelationshipsOpen(false); setRelationLimit(12);
       setMenuOpen(false); setRestOpen(false); setAgentPanel(null); setSessionPanel(false); setDeliveryPanel(false);
-      setDeliveryOutput(null); setRecoveryPanel(false); setLinksPanel(false); setEditor(null); setHover(null);
+      setDeliveryOutput(null); setRecoveryPanel(false); setRunFiles(null); setLinksPanel(false); setEditor(null); setHover(null);
       setExecutionTarget(null); setTimelineOpen(false); deliveryReturnsToSession.current = false;
     }
     const cached = sessions.current.get(id);
@@ -1168,7 +1179,9 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       <nav className="work-dock" aria-label={t.workspaceControls}>
         <div className="work-dock-group">
           <span role="status" className={`work-save is-${status}`} title={status === 'conflict' ? t.viewConflict : undefined}>{status === 'loading' ? t.load : status === 'unavailable' ? (locale === 'zh-CN' ? '现场尚未载入' : 'Workspace not loaded') : status === 'saved' ? t.saved : status === 'saving' ? t.saving : status === 'failed' ? t.saveFailed : status === 'conflict' ? t.viewConflict : t.dirty}</span>
-          <button className="work-icon-button" title={t.saveView} aria-label={t.saveView} disabled={!layoutReady || status === 'saving' || status === 'conflict'} onClick={() => void saveView()}><Icon name="save" /></button>
+          {status === 'failed' ?
+            <button className="work-primary" disabled={!layoutReady} onClick={() => void saveView()}>{t.retrySave}</button> :
+            <button className="work-icon-button" title={t.saveView} aria-label={t.saveView} disabled={!layoutReady || status === 'saving' || status === 'conflict'} onClick={() => void saveView()}><Icon name="save" /></button>}
           {(status === 'failed' || status === 'conflict') && <button className="work-quiet" onClick={() => { sessions.current.delete(work.id); void openWork(work.id); }}>{t.discardView}</button>}
         </div>
         <div className="work-dock-group">
@@ -1188,7 +1201,8 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
       }} />}
     {work && <WorkProtectionLinks key={`protection-links:${work.id}`} client={client} workId={work.id} visible={visible && linksPanel}
       onClose={() => setLinksPanel(false)} onChanged={() => void refreshDeliveryWork(work.id)} />}
-    <WorkRecovery protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} client={client} visible={recoveryPanel && visible && Boolean(work) && !loading && !restOpen && !agentPanel && !form && !active} onClose={closeRecovery} />
+    <WorkRecovery target={work && runFiles?.work_id===work.id ? runFiles : null} workTitle={work?.title}
+      protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} client={client} visible={recoveryPanel && visible && Boolean(work) && !loading && !restOpen && !agentPanel && !form && !active} onClose={closeRecovery} />
     {work && timelineOpen && <WorkTimeline workId={work.id} client={client} title={work.title}
       visible={visible && !loading && !sessionPanel && !deliveryPanel && !restOpen && !agentPanel && !form && !active && !recoveryPanel && !editor && !linksPanel && !appearancePanel}
       onClose={closeTimeline} onOpenRun={openSessions}
@@ -1198,6 +1212,7 @@ function WorkPageBody({ client = apiClient, onUnsavedChange, onNavigate, visible
         showOnBoard({kind:'artifact',ref_id:id,version},true,'desk','timeline');
       } : undefined}/>}
     {work && <WorkSessions team={currentTeam?.workId===work.id ? currentTeam.team : null}
+      onRecoverFiles={recoverRunFiles}
       onObserved={openAgents} setup={sessionSetup?.workId===work.id ? sessionSetup : null} protectionCommand={protectionCommand} onProtectionCommandChange={setProtectionCommand} key={`sessions:${work.id}`} client={client} workId={work.id} revision={work.revision} requirementVersion={work.requirement_version} artifacts={work.artifacts} target={executionTarget} tasks={work.tasks} visible={sessionPanel && !deliveryPanel && !recoveryPanel && visible && !restOpen && !agentPanel && !form} memory={sessionMemory.current} onClose={closeSessions} onOpenRequirement={compareRequirement} onDelivery={openDelivery} onRevision={revision => {
       const current = workRef.current; if (current?.id === work.id) { const next = { ...current, revision }; workRef.current = next; setWork(next); }
     }} />}

@@ -906,23 +906,7 @@ class R4ReadProjectionService:
                 "scope_kind": latest["scope_kind"],
                 "workspace_id": latest["workspace_id"],
                 "coverage": latest["coverage"],
-                "capabilities": {
-                    "create_checkpoint": True,
-                    "test_restore": True,
-                    "restore": True,
-                },
-                "limitations": (
-                    [
-                        "NOT_WHOLE_HOST_BACKUP",
-                        "COVERAGE_BASED_WORKSPACE_PROTECTION",
-                        "EXPLICIT_RESTORE_CONFIRMATION_REQUIRED",
-                    ]
-                    if latest["scope_kind"] == "HOST_WORKSPACE"
-                    else [
-                        "PRODUCT_CONFIG_TARGET_ONLY",
-                        "EXPLICIT_RESTORE_CONFIRMATION_REQUIRED",
-                    ]
-                ),
+                **_checkpoint_actions(projection["status"], latest["scope_kind"]),
             }
         )
         return projection
@@ -970,6 +954,25 @@ def _recovery_failure_item(
     }
 
 
+def _checkpoint_actions(status: str, scope_kind: str) -> dict[str, Any]:
+    # The legacy live-restore endpoint always rejects with PREVIEW_REQUIRED.
+    # A successful isolated test does not change the permitted actions.
+    available = status in {"AVAILABLE", "EMPTY"}
+    limits = ["PREVIEW_REQUIRED"]
+    if scope_kind == "HOST_WORKSPACE":
+        limits.extend(["NOT_WHOLE_HOST_BACKUP", "COVERAGE_BASED_WORKSPACE_PROTECTION"])
+    elif scope_kind == "PRODUCT_CONFIG":
+        limits.append("PRODUCT_CONFIG_TARGET_ONLY")
+    return {
+        "capabilities": {
+            "create_checkpoint": available,
+            "test_restore": available,
+            "restore": False,
+        },
+        "limitations": limits,
+    }
+
+
 def _with_empty_recovery(projection: dict[str, Any]) -> dict[str, Any]:
     return {
         **projection,
@@ -988,15 +991,7 @@ def _with_empty_recovery(projection: dict[str, Any]) -> dict[str, Any]:
         "scope_kind": "UNKNOWN",
         "workspace_id": None,
         "coverage": None,
-        "capabilities": {
-            "create_checkpoint": True,
-            "test_restore": True,
-            "restore": True,
-        },
-        "limitations": [
-            "PRODUCT_CONFIG_TARGET_ONLY",
-            "EXPLICIT_RESTORE_CONFIRMATION_REQUIRED",
-        ],
+        **_checkpoint_actions(projection["status"], "UNKNOWN"),
     }
 
 

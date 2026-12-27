@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiRequestError, type ApiClient } from '../api/client';
 import { mergeTimeline, readTimeline, timelinePath, type TimelineItem, type TimelineLink,
   type TimelineMember, type TimelinePage } from '../api/timeline';
@@ -19,12 +19,14 @@ type Props = {
 };
 
 const kinds = {
+  GUIDANCE:['中途引导','Guidance'],
   INSTRUCTION: ['指令','Instruction'], ASSIGNMENT: ['分工','Assignment'], HANDOFF: ['交接','Handoff'],
   PROGRESS: ['进展','Progress'], REPORT: ['汇报','Report'], REVIEW: ['复核','Review'],
   QUESTION: ['提问','Question'], APPROVAL: ['审批','Approval'], RESPONSE: ['答复','Response'],
   INTERRUPTION: ['中断','Interruption'], DELIVERY: ['成果','Result'],
 };
 const states = {
+  REJECTED:['未接受','Rejected'],
   RECORDED: ['已记录','Recorded'], QUEUED: ['已排队','Queued'], SENDING: ['发送中','Sending'],
   ACCEPTED: ['运行已接收','Run accepted'], WAITING: ['待处理','Needs attention'], SENT: ['已发送','Sent'],
   COMPLETED: ['已完成','Completed'], FAILED: ['失败','Failed'], CANCELLED: ['已取消','Cancelled'],
@@ -32,6 +34,7 @@ const states = {
 };
 
 function status(row: TimelineItem, zh: boolean) {
+  if (row.kind==='GUIDANCE' && row.state==='ACCEPTED') return zh?'当前回合已接收':'Accepted in this turn';
   if (row.kind==='DELIVERY' && ['RECORDED','COMPLETED'].includes(row.state)) return zh?'已保存':'Saved';
   if (row.kind==='REVIEW' && row.state==='COMPLETED') return zh?'复核结束':'Review ended';
   if (row.kind==='ASSIGNMENT' && !row.destination && ['RECORDED','QUEUED'].includes(row.state)) {
@@ -76,10 +79,10 @@ type EntryProps = Pick<Props,'onOpenRun'|'onOpenArtifact'> & {
 function Entry({row,labels,time,zh,onOpenRun,onOpenArtifact}:EntryProps) {
   const [expanded,setExpanded]=useState(false);
   const {from,to,state,kind,origin,destination,artifact_id,version}=row;
-  const sender = from ? labels.get(from) : kind==='INSTRUCTION'||kind==='RESPONSE' ? (zh?'你':'You') : 'ASG';
+  const sender = from ? labels.get(from) : kind==='INSTRUCTION'||kind==='GUIDANCE'||kind==='RESPONSE' ? (zh?'你':'You') : 'ASG';
   const receiver = to ? labels.get(to) : ['APPROVAL','QUESTION'].includes(kind) ? (zh?'你':'You') : null;
   const attention = ['WAITING','UNCERTAIN','HELD'].includes(state);
-  const tone = state==='FAILED'||kind==='INTERRUPTION' ? 'error' : attention ? 'attention'
+  const tone = state==='FAILED'||state==='REJECTED'||kind==='INTERRUPTION' ? 'error' : attention ? 'attention'
     : kind==='DELIVERY' ? 'result' : ['ASSIGNMENT','HANDOFF','INSTRUCTION'].includes(kind) ? 'route' : 'note';
   const heading = kinds[kind][zh?0:1];
   const duplicate = origin && destination && origin.session_id===destination.session_id &&
@@ -122,6 +125,7 @@ function Entry({row,labels,time,zh,onOpenRun,onOpenArtifact}:EntryProps) {
       {(origin || destination || (artifact_id && version && onOpenArtifact)) && <div className="timeline-links">
         {origin && open(origin,sourceAction)}
         {destination && !duplicate && open(destination,kind==='RESPONSE' ? (zh?'答复记录':'Response event') :
+          kind==='GUIDANCE' ? (zh?'引导回执':'Guidance receipt') :
           (review || kind==='INTERRUPTION') && !origin ? sourceAction :
           (zh?'接收运行':'Receiving run'))}
         {artifact_id && version && onOpenArtifact && <button type="button"
@@ -130,6 +134,13 @@ function Entry({row,labels,time,zh,onOpenRun,onOpenArtifact}:EntryProps) {
     </div>
   </li>;
 }
+
+function transientRead(error:unknown) {
+  return error instanceof ApiRequestError && (error.status===503 ||
+    error.status===null && (error.reasonCode==='API_REQUEST_TIMEOUT' || error.message==='API unreachable'));
+}
+
+type Direction='first'|'earlier'|'reset';
 
 function History({client,workId,visible,member,transfersOnly,onMembers,...actions}:Pick<Props,'client'|'workId'|'visible'|'onOpenRun'|'onOpenArtifact'> & {
   member:string; transfersOnly:boolean; onMembers:(members:TimelineMember[])=>void;
@@ -141,10 +152,11 @@ function History({client,workId,visible,member,transfersOnly,onMembers,...action
   const [failed,setFailed]=useState<'first'|'earlier'|'cursor'|null>(null);
   const [away,setAway]=useState(false);
   const [newer,setNewer]=useState(false);
+  const [lastSync,setLastSync]=useState<Date|null>(null);
   const scroller=useRef<HTMLDivElement>(null);
   const anchor=useRef<{id:string; top:number} | null>(null);
   const latest=useRef<TimelinePage|null>(null);
-  const poll=useRef<(direction:'first'|'earlier'|'reset')=>void>();
+  const poll=useRef<(direction:Direction)=>void>();
   useLayoutEffect(()=>{
     const box=scroller.current;
     const saved=anchor.current;
@@ -156,21 +168,31 @@ function History({client,workId,visible,member,transfersOnly,onMembers,...action
 
   useEffect(()=>{
     if (!visible) return;
-    let running=false,live=true,timer:ReturnType<typeof setTimeout>;
-    const refresh=async (direction:'first'|'earlier'|'reset'='first')=>{
-      if (running || !live || document.hidden) return;
+    let running=false,live=true,generation=0,failures=0,timer:ReturnType<typeof setTimeout>;
+    let queued:Direction|undefined;
+    const refresh=async (direction:Direction='first',source:'open'|'poll'|'manual'='manual')=>{
+      if (!live || document.hidden) return;
+      if (running) {
+        // A silent poll must not swallow a click on Load earlier.
+        if (source==='manual' && direction!=='first') queued=direction;
+        return;
+      }
       const earlier=direction==='earlier';
       const before=earlier ? latest.current?.next_cursor ?? undefined : undefined;
       if (earlier && !before) return;
       clearTimeout(timer);
+      const request=++generation;
+      let retry=false;
       running=true;
-      setBusy(earlier?'earlier':'first');
+      if (!latest.current) setFailed(null);
+      if (source!=='poll') setBusy(earlier?'earlier':'first');
       try {
         const value=await client.get<TimelinePage>(timelinePath(workId,member,before,transfersOnly));
-        if (!live) return;
+        if (!live || request!==generation || document.hidden) return;
         const incoming=readTimeline(value,workId,member,before);
         const previous=latest.current;
         const combined=mergeTimeline(direction==='reset'?null:previous,incoming,earlier);
+        if (!earlier) { failures=0;setLastSync(new Date()); }
         if (JSON.stringify(previous)!==JSON.stringify(combined)) {
           const box=scroller.current;
           if (!earlier && previous && box && box.scrollTop>20) {
@@ -186,20 +208,43 @@ function History({client,workId,visible,member,transfersOnly,onMembers,...action
         }
         setFailed(last=>!earlier && direction!=='reset' && (last==='cursor'||last==='earlier') ? last : null);
       } catch (err) {
-        if (live) setFailed(earlier ? err instanceof ApiRequestError && err.reasonCode==='TIMELINE_CURSOR_INVALID' ?
+        if (!live || request!==generation || document.hidden) return;
+        retry=source==='open' && !latest.current && transientRead(err);
+        if (!earlier && latest.current) failures=Math.min(5,failures+1);
+        if (!retry) setFailed(earlier ? err instanceof ApiRequestError && err.reasonCode==='TIMELINE_CURSOR_INVALID' ?
           'cursor':'earlier' : 'first');
       } finally {
-        running=false;
-        if (live) {
-          setBusy(null);
-          if (!document.hidden) timer=setTimeout(()=>void refresh(),latest.current?.active ? 3000:12000);
+        if (live && request===generation) {
+          running=false;
+          // Only a new, visible selection gets a quick second read. After a
+          // failed initial load wait for Retry, without a background retry loop.
+          if (retry) timer=setTimeout(()=>void refresh(),600);
+          else {
+            setBusy(null);
+            if (latest.current && !document.hidden) {
+              const delay=Math.min(30000,(latest.current.active ? 1000 : 12000)*2**failures);
+              timer=setTimeout(()=>void refresh('first','poll'),delay);
+              if (queued) {
+                const next=queued;
+                queued=undefined;
+                void refresh(next);
+              }
+            }
+          }
         }
       }
     };
-    const visibility=()=>{clearTimeout(timer); if (!document.hidden) void refresh();};
+    const visibility=()=>{
+      clearTimeout(timer);
+      generation++;
+      running=false;
+      queued=undefined;
+      if (!document.hidden) void refresh('first','open');
+    };
     document.addEventListener('visibilitychange',visibility);
     poll.current=refresh;
-    void refresh();
+    // Skip a mount immediately superseded by a new selection or StrictMode.
+    void Promise.resolve().then(()=>{if (live && !generation) void refresh('first','open');});
     return ()=>{live=false; poll.current=undefined; clearTimeout(timer); document.removeEventListener('visibilitychange',visibility);};
   },[client,workId,visible,member,transfersOnly,onMembers]);
 
@@ -209,13 +254,21 @@ function History({client,workId,visible,member,transfersOnly,onMembers,...action
     setNewer(false);
   }
   const labels=memberLabels(page?.members ?? [],zh);
-  const date=new Intl.DateTimeFormat(locale,{year:'numeric',month:'short',day:'numeric'});
-  const clock=new Intl.DateTimeFormat(locale,{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const date=useMemo(()=>new Intl.DateTimeFormat(locale,{year:'numeric',month:'short',day:'numeric'}),[locale]);
+  const clock=useMemo(()=>new Intl.DateTimeFormat(locale,{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}),[locale]);
   const records=page?.items ?? [];
   return <>
     <div className="timeline-updates">
-      <span>{!page ? (zh?'工作内的公开记录':'Public records in this work') :
-        (zh?'已显示 '+records.length+' 条':'Showing '+records.length) + (zh?' · 最新在前':' · Newest first')}</span>
+      <div className="timeline-sync">
+        <span>{!page ? (zh?'工作内的公开记录':'Public records in this work') :
+          (zh?'已显示 '+records.length+' 条':'Showing '+records.length) + (zh?' · 最新在前':' · Newest first')}</span>
+        {page && lastSync && <span className="timeline-sync-time" data-active={page.active && !failed}>
+          {page.active && !failed && <>{zh?'自动更新':'Auto-updating'} · </>}
+          <time dateTime={lastSync.toISOString()} title={zh?'上次同步成功':'Last successful sync'}>
+            {clock.format(lastSync)}
+          </time>
+        </span>}
+      </div>
       {away || newer ? <button type="button" onClick={jump}>{newer ? (zh?'有新记录 ↑':'New entries ↑') :
         (zh?'回到最新 ↑':'Back to latest ↑')}</button> :
         <button type="button" disabled={!!busy} onClick={()=>poll.current?.('first')}>

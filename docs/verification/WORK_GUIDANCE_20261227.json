@@ -1,0 +1,69 @@
+{
+  "date": "2026-12-27",
+  "environment": "Windows, local ASG Core, production web assets opened in headless Chrome, disposable work and files",
+  "scope": "Observed development checks. Times are single-run samples, not limits or guarantees.",
+  "guidance": {
+    "provider": "Codex 0.180.0-alpha.5.1",
+    "method": "turn/steer",
+    "initial_file_time": "09:30",
+    "initial_instruction_time": "10:00",
+    "guidance_time": "10:45",
+    "final_file_time": "10:45",
+    "random_reference_first_supplied_in_guidance": true,
+    "reference_found_in_file_and_report": true,
+    "run_count": 1,
+    "native_turn_count": 1,
+    "dispatch_count": 1,
+    "guidance_posts": 1,
+    "accepted_events": 1,
+    "cancellations": 0,
+    "button_click_to_response_ms": 207,
+    "button_click_to_visible_receipt_ms": 270,
+    "observed_public_message_age_when_visible_ms": 1060,
+    "separate_direct_request": {
+      "response_ms": 203,
+      "same_request_replayed": true,
+      "duplicate_provider_calls": 0
+    }
+  },
+  "file_protection": {
+    "archived_member": true,
+    "initial_selection_empty": true,
+    "first_preview": "undo_run_content",
+    "selected_files": [
+      "notice.txt"
+    ],
+    "preview_changed_disk": false,
+    "restored_time": "09:30",
+    "second_preview": "undo_operation",
+    "undone_time": "10:45",
+    "undo_byte_exact": true,
+    "other_file_content_unchanged": true,
+    "test_environment_file_content_unchanged": true,
+    "audit_only_files": 1,
+    "restores_confirmed": 2,
+    "operations_succeeded": 2
+  },
+  "network_faults": {
+    "first_read_status": 503,
+    "automatic_retry_ms": 632,
+    "consecutive_failures_before_manual_retry": 2,
+    "manual_retry_recovered": true,
+    "additional_open_times_ms": [
+      118,
+      127,
+      87,
+      79
+    ],
+    "lost_response_endpoint": "workspace layout save",
+    "reused_original_command": true,
+    "saved_revision": 3,
+    "revision_after_retry": 3,
+    "other_mutating_routes_permitted": false
+  },
+  "limits": [
+    "DSH does not expose live steering through this adapter.",
+    "A steering receipt confirms acceptance. The output and disk are checked separately.",
+    "File recovery covers selected, restorable directory entries. It cannot undo an external side effect."
+  ]
+}

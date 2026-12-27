@@ -300,6 +300,7 @@ def recover_run(runtime, work_id, run_id, command):
                     raise WorkError("RUN_INSPECTION_CHANGED")
                 files = {
                     "status": "AVAILABLE",
+                    "scope_id": run["scope_id"],
                     "version_id": version_id,
                     "baseline_id": run["baseline_id"],
                     "attribution": "UNATTRIBUTED",

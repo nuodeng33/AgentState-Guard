@@ -1,9 +1,9 @@
 import { ApiRequestError } from './client';
 import { executionBase } from './execution';
 
-const kinds = ['INSTRUCTION', 'ASSIGNMENT', 'HANDOFF', 'PROGRESS', 'REPORT', 'REVIEW', 'QUESTION',
+const kinds = ['INSTRUCTION', 'GUIDANCE', 'ASSIGNMENT', 'HANDOFF', 'PROGRESS', 'REPORT', 'REVIEW', 'QUESTION',
   'APPROVAL', 'RESPONSE', 'INTERRUPTION', 'DELIVERY'] as const;
-const states = ['RECORDED', 'QUEUED', 'SENDING', 'ACCEPTED', 'WAITING', 'SENT', 'COMPLETED',
+const states = ['RECORDED', 'QUEUED', 'SENDING', 'ACCEPTED', 'REJECTED', 'WAITING', 'SENT', 'COMPLETED',
   'FAILED', 'CANCELLED', 'UNCERTAIN', 'HELD'] as const;
 
 export type TimelineMember = {
@@ -55,7 +55,7 @@ export function readTimeline(data: TimelinePage, workId: string, member: string,
         member && row.from !== member && row.to !== member ||
         !optional(row.task_id) || !optional(row.task_title) || !optional(row.team_id) || !positive(row.round) ||
         typeof row.text !== 'string' || typeof row.truncated !== 'boolean' || !optional(row.reason_code) ||
-        !link(row.origin, row.kind === 'RESPONSE' ? row.to : row.from) ||
+        !link(row.origin, row.kind === 'RESPONSE' || row.kind==='GUIDANCE' ? row.to : row.from) ||
         !link(row.destination, row.to) || !positive(row.version) ||
         row.artifact_id !== null && !id(row.artifact_id)) ||
       new Set(data.items.map(row => row.id)).size !== data.items.length) throw invalid();

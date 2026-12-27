@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-27 — Guide an active turn and roll back a run
+
+- Send a text update to the current Codex turn with a pinned session, turn and run revision. Follow the instruction and its receipt in the team timeline. An uncertain response blocks further sends. Checking a receipt never repeats the instruction.
+- Active timelines refresh about once per second while visible. Opening a timeline or run retries a transient read once. A lost workspace layout response can be retried under the same request ID.
+- Review exact before/after versions from run details. Select files, preview their differences and confirm a rollback. Edited files retain current permissions by default. Later changes to the selection block the operation. The recovery history supports a second preview to undo a successful rollback.
+- Keep new credential-like files out of captured content and recheck older records at read and restore time. Historical bytes are not purged by this update. Legacy checkpoint actions now reflect the requirement to preview changes before writing.
+- No database migration. [Usage and limits](WORK_TIMELINE_20261227.md) · [Windows acceptance](verification/WORK_GUIDANCE_20261227.json)
+
 ## 2026-12-27 — Run details and team communication history
 
 - Open a stage to review public updates, plan changes, tool activity and receipts. The work card now links to a timeline with member and transfer filters.

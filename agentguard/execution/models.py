@@ -154,6 +154,18 @@ class CancelRun(Command):
     expected_revision: int | None = Field(default=None, strict=True, ge=1)
 
 
+class SteerRun(Command):
+    expected_revision: int = Field(strict=True, ge=1)
+    input: str = Field(strict=True, min_length=1, max_length=4000)
+
+    @field_validator("input")
+    @classmethod
+    def plain_text(cls, value):
+        if not value.strip() or any(ord(c) < 32 and c not in "\n\r\t" for c in value):
+            raise ValueError("STEER_INPUT_INVALID")
+        return value
+
+
 class RespondRun(Command):
     event_seq: int = Field(strict=True, ge=1)
     action_ref: str = Field(min_length=1, max_length=96)

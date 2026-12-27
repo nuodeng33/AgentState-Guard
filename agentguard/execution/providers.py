@@ -461,6 +461,10 @@ class CodexProvider(ProviderClient):
                              "read_only_supported": ready, "write": ready, "scope_enforcement": "PROVIDER_SANDBOX" if ready else "UNAVAILABLE",
                              "sandbox_status": sandbox_status, "client_fs": False, "client_terminal": False}
         self.capabilities["questions"] = False
+        # The tested 0.180 app-server schema requires expectedTurnId and
+        # acknowledges the same turnId. Older/unknown protocols fail closed.
+        release = re.match(r"^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:[-+]|$)", version.group(1)) if version else None
+        self.capabilities["steer"] = bool(ready and release and tuple(map(int, release.groups())) >= (0, 180, 0))
         if ready:
             # The normal Codex mode may hide the question tool by default. Only
             # enable it on this thread when the connected provider advertises it.
@@ -629,6 +633,29 @@ class CodexProvider(ProviderClient):
                 self._turns[native_session_id] = turn_id
         return {"native_turn_id": turn_id, "status": {"inProgress": "running", "completed": "completed", "failed": "failed", "interrupted": "interrupted"}.get(turn.get("status"), "unknown")}
 
+    def steer_turn(self, native_session_id: str, expected_turn_id: str, text: str, *, timeout=10):
+        """Only text can cross this boundary. Never start or resume a turn here."""
+        with self._lock:
+            if self.capabilities.get("steer") is not True:
+                raise ProviderError("STEER_UNSUPPORTED")
+            if (not _native_id(native_session_id) or not _native_id(expected_turn_id)
+                    or native_session_id not in self._sessions
+                    or self._turns.get(native_session_id) != expected_turn_id
+                    or any(p.get("session_id") == native_session_id for p in self._pending.values())
+                    or not self.rpc.alive):
+                raise ProviderError("STEER_TARGET_CHANGED")
+            if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+                raise ProviderError("STEER_INPUT_INVALID")
+        # The provider enforces this precondition atomically, even if the
+        # original turn ends between the local checks and its RPC handler.
+        reply = self.rpc.request("turn/steer", {
+            "threadId": native_session_id,
+            "expectedTurnId": expected_turn_id,
+            "input": [{"type": "text", "text": text}],
+        }, timeout=timeout)
+        if not isinstance(reply, dict) or reply.get("turnId") != expected_turn_id:
+            raise ProtocolError("STEER_UNCONFIRMED")
+
     def invalidate_scope(self):
         if self._scoped:
             with self._lock:
@@ -705,7 +732,7 @@ class AcpProvider(ProviderClient):
                              "server_version": _text(_object(result.get("agentInfo")).get("version"), 40),
                              "create": True, "resume": "resume" in session_capabilities or capabilities.get("loadSession") is True,
                              "load": capabilities.get("loadSession") is True, "list": "list" in session_capabilities,
-                             "fork": False, "send": True, "stream": True, "cancel": True,
+                             "fork": False, "send": True, "stream": True, "cancel": True, "steer": False,
                              "read_only_supported": False, "write": False, "scope_enforcement": "UNAVAILABLE",
                              "reason_code": "EXECUTION_ACP_SCOPE_UNENFORCED", "client_fs": False, "client_terminal": False}
         if self.text_only:

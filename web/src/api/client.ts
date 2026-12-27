@@ -101,10 +101,14 @@ const DEFAULT_SESSION_BOOTSTRAP_RETRY: SessionBootstrapRetryPolicy = {
 class ConnectionFailure extends ApiRequestError {}
 type JsonResponse = { response: Response; body: unknown };
 const REQUEST_TIMEOUT_MS = 5000;
-const IO_POST_TIMEOUT_MS = 60000;
+const IO_TIMEOUT_MS = 60000;
 const IO_POST_PATH = /^\/api\/v1\/(?:recovery\/previews|protection\/scopes(?:\/[^/?#]+\/capture)?|device-link\/(?:enable|disable|network\/refresh)|works\/[^/?#]+\/(?:division-preview|sessions\/[^/?#]+\/codex-archive))$/;
 const DISPATCH_PATH = /^\/api\/v1\/works\/[^/?#]+\/sessions\/[^/?#]+\/dispatch$/;
 const RUN_RECOVERY_PATH = /^\/api\/v1\/works\/[^/?#]+\/runs\/[^/?#]+\/recovery$/;
+const RUN_FILES_PATH = /^\/api\/v1\/works\/[^/?#]+\/runs\/[^/?#]+\/file-changes\?(?:session_id=[\w-]+&scope_id=[\w-]+|scope_id=[\w-]+&session_id=[\w-]+)$/;
+const STEER_PATH = /^\/api\/v1\/works\/[^/?#]+\/sessions\/[^/?#]+\/runs\/[^/?#]+\/steer$/;
+// The provider can take ten seconds after Core verifies the active turn and workspace.
+const STEER_TIMEOUT_MS = 20000;
 // The Core can wait up to 120 seconds for a previously authorized environment.
 const DISPATCH_TIMEOUT_MS = 135000;
 const BOOTSTRAP_BUDGET_MS = 12000;
@@ -234,7 +238,7 @@ export function createApiClient(
     try {
       return await fetchJson(urlResolver(path), {
         headers: { Accept: 'application/json', 'X-Session-Token': sessionToken },
-      }, RUN_RECOVERY_PATH.test(path) ? IO_POST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+      }, RUN_RECOVERY_PATH.test(path) || RUN_FILES_PATH.test(path) ? IO_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     } catch (error) {
       if (error instanceof ApiRequestError) throw error;
       throw new ApiRequestError('API unreachable');
@@ -276,7 +280,8 @@ export function createApiClient(
         },
         body: JSON.stringify(body),
       }, method === 'POST' && DISPATCH_PATH.test(path) ? DISPATCH_TIMEOUT_MS :
-        method === 'POST' && (IO_POST_PATH.test(path) || RUN_RECOVERY_PATH.test(path)) ? IO_POST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+        method === 'POST' && STEER_PATH.test(path) ? STEER_TIMEOUT_MS :
+        method === 'POST' && (IO_POST_PATH.test(path) || RUN_RECOVERY_PATH.test(path)) ? IO_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     } catch (error) {
       if (error instanceof ApiRequestError) throw error;
       throw new ApiRequestError('API unreachable');

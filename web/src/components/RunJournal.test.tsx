@@ -3,7 +3,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import type {ApiClient} from '../api/client';
 import type {ExecutionRun,RunEvent} from '../api/execution';
 import {I18nProvider} from '../i18n/I18nProvider';
-import {appendRunEvent,journalRows,readRunWindow,runSummary,type RunHistory} from './runJournalRows';
+import {appendRunEvent,deliveryEvents,journalRows,readRunWindow,runSummary,type RunHistory} from './runJournalRows';
 import RunJournal from './RunJournal';
 
 const at='2026-12-27T10:04:07.000Z';
@@ -27,6 +27,27 @@ function setup(events:RunEvent[]){
 afterEach(cleanup);
 
 describe('public execution records',()=>{
+  it('keeps guidance and its separate receipts locatable without including them in deliverables',()=>{
+    const events=[
+      event(1,'STEER_INTENT',{input:'Keep the original. API_KEY=hidden',request_id:'opaque-id'}),
+      event(2,'STEER_ACCEPTED',{input:'hidden',request_id:'opaque-id'}),
+      event(3,'STEER_REJECTED',{reason_code:'STEER_TARGET_CHANGED',message:'hidden'}),
+      event(4,'STEER_UNCERTAIN',{reason_code:'hidden'}),
+      event(5,'STEER_INTENT',{input:'hidden',secret:true}),
+    ];
+    const rows=journalRows(events,false);
+    expect(rows[0]).toMatchObject({seq:1,group:'action',text:'Keep the original. ***'});
+    expect(rows[1]).toMatchObject({seq:2,group:'receipt',caption:'Guidance accepted for this turn'});
+    expect(rows[2]).toMatchObject({seq:3,tone:'attention',text:'The target changed. Check the agent and turn.'});
+    expect(rows[3]).toMatchObject({seq:4,tone:'attention',caption:'Guidance receipt unconfirmed'});
+    expect(JSON.stringify(rows)).not.toMatch(/hidden|opaque-id/);
+    expect(deliveryEvents(events)).toEqual([]);
+    const {props}=setup(events);
+    render(<I18nProvider systemLanguage="zh-CN"><RunJournal {...props} target={target(2)}/></I18nProvider>);
+    expect(screen.getByText('当前轮次已接收补充要求').closest('article')?.dataset.located).toBe('true');
+    expect(screen.getByText('Keep the original. ***')).toBeTruthy();
+  });
+
   it('hides internal instructions for archived roles and preserves ordinary task names',()=>{
     expect(runSummary({...run,input_summary:'You are the team lead A1. Plan this round only. Do not execute work.'},undefined,true)).toBe('分工');
     expect(runSummary({...run,input_summary:'You are the selected lead performing the final review. Check...'},undefined,true)).toBe('复核');

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiRequestError, type ApiClient } from '../api/client';
 import { mergeTimeline, readTimeline, timelinePath, type TimelineItem, type TimelinePage } from '../api/timeline';
@@ -38,6 +39,135 @@ function fixture(get=vi.fn(async (_path:string)=>feed),locale='en-US') {
 afterEach(()=>{cleanup(); vi.useRealTimers();vi.restoreAllMocks();});
 
 describe('Work timeline projection',()=>{
+  it('allows just one initial read and one retry across the StrictMode mount replay',async()=>{
+    vi.useFakeTimers();
+    const get=vi.fn(async (_path:string)=>feed).mockRejectedValueOnce(new ApiRequestError('Busy',503));
+    render(<StrictMode><WorkTimeline client={{get} as unknown as ApiClient} workId="work" title="Night ferry"
+      visible onClose={vi.fn()} onOpenRun={vi.fn()}/></StrictMode>);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(599);});
+    expect(get).toHaveBeenCalledTimes(1);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(entry.text)).toBeTruthy();
+  });
+
+  it.each([
+    new ApiRequestError('API request timed out',null,'API_REQUEST_TIMEOUT'),
+    new ApiRequestError('API unreachable'),
+    new ApiRequestError('Busy',503),
+  ])('keeps loading during one short retry of a transient first read %s',async error=>{
+    vi.useFakeTimers();
+    const get=vi.fn(async (_path:string)=>feed).mockRejectedValueOnce(error);
+    fixture(get);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(599);});
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Loading history…')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+    expect(get.mock.calls).toEqual([[root],[root]]);
+    expect(screen.getByText(entry.text)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('stops after the second failure and waits for manual retry',async()=>{
+    vi.useFakeTimers();
+    const get=vi.fn(async (_path:string)=>feed).mockRejectedValueOnce(new ApiRequestError('Busy',503))
+      .mockRejectedValueOnce(new ApiRequestError('API unreachable'));
+    fixture(get);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(30000);});
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Could not read collaboration history.')).toBeTruthy();
+    await act(async()=>{fireEvent.click(button('Retry'));});
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(entry.text)).toBeTruthy();
+  });
+
+  it.each(['forbidden','missing','malformed'])('does not repeat an invalid first request or response (%s)',async reason=>{
+    vi.useFakeTimers();
+    const get=vi.fn(async (_path:string)=>feed);
+    if(reason==='malformed')get.mockResolvedValueOnce({...feed,work_id:'wrong'});
+    else get.mockRejectedValueOnce(new ApiRequestError('Denied',reason==='forbidden'?403:404));
+    fixture(get);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(15000);});
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByText(entry.text)).toBeNull();
+  });
+
+  it('does not fast-retry an update or an older page when entries exist',async()=>{
+    vi.useFakeTimers();
+    const get=vi.fn(async (_path:string)=>more).mockResolvedValueOnce(more)
+      .mockRejectedValueOnce(new ApiRequestError('Busy',503)).mockRejectedValueOnce(new ApiRequestError('API unreachable'));
+    fixture(get);
+    await act(async()=>{});
+    await act(async()=>{fireEvent.click(button('Refresh')); await vi.advanceTimersByTimeAsync(620);});
+    expect(screen.getByText(/Update failed/)).toBeTruthy();
+    expect(screen.getByText(entry.text)).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async()=>{fireEvent.click(button('Load earlier entries')); await vi.advanceTimersByTimeAsync(620);});
+    expect(screen.getByText(/Could not load earlier/)).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(get).toHaveBeenLastCalledWith(root+'&before=a%2B%2F%3D');
+  });
+
+  it.each(['covered','unmount','document','filter','work'])('cancels the pending retry on %s',async change=>{
+    vi.useFakeTimers();
+    const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
+    const get=vi.fn(async (path:string)=>({...feed,work_id:path.includes('/other/')?'other':'work'}))
+      .mockRejectedValueOnce(new ApiRequestError('Busy',503));
+    const {rerender}=fixture(get);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(200);});
+    if(change==='covered')rerender('work',false);
+    if(change==='unmount')cleanup();
+    if(change==='document'){
+      hidden.mockReturnValue(true);
+      fireEvent(document,new Event('visibilitychange'));
+    }
+    if(change==='filter')fireEvent.click(button('Assignments and handoffs only'));
+    if(change==='work')rerender('other');
+    await act(async()=>{await vi.advanceTimersByTimeAsync(800);});
+    expect(get.mock.calls.filter(([path])=>path===root)).toHaveLength(1);
+    if(change==='filter'||change==='work')expect(screen.getByText(entry.text)).toBeTruthy();
+  });
+
+  it('discards a late rejection across a visibility change',async()=>{
+    vi.useFakeTimers();
+    const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
+    let reject!:(error:Error)=>void;
+    const get=vi.fn(async (_path:string)=>feed).mockImplementationOnce(()=>new Promise<TimelinePage>((_resolve,fail)=>{reject=fail;}));
+    fixture(get);
+    await act(async()=>{});
+    hidden.mockReturnValue(true);
+    fireEvent(document,new Event('visibilitychange'));
+    hidden.mockReturnValue(false);
+    await act(async()=>{fireEvent(document,new Event('visibilitychange'));});
+    await act(async()=>{
+      reject(new ApiRequestError('API unreachable'));
+      await vi.advanceTimersByTimeAsync(750);
+    });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(entry.text)).toBeTruthy();
+  });
+
+  it('retries the same member and suppresses the stale response after switching members',async()=>{
+    vi.useFakeTimers();
+    let resolve!:(page:TimelinePage)=>void;
+    const get=vi.fn(async (_path:string)=>feed).mockResolvedValueOnce(feed)
+      .mockRejectedValueOnce(new ApiRequestError('API unreachable'))
+      .mockImplementationOnce(()=>new Promise<TimelinePage>(ok=>{resolve=ok;}))
+      .mockResolvedValueOnce(records({from:'s-b',origin:{...source,session_id:'s-b'},text:'Second member'}));
+    fixture(get);
+    await act(async()=>{});
+    fireEvent.change(selector(),{target:{value:'s-a'}});
+    await act(async()=>{await vi.advanceTimersByTimeAsync(600);});
+    expect(get.mock.calls.slice(-2)).toEqual([[root+'&session_id=s-a'],[root+'&session_id=s-a']]);
+    await act(async()=>{fireEvent.change(selector(),{target:{value:'s-b'}});});
+    await act(async()=>resolve(feed));
+    expect(screen.getByText('Second member')).toBeTruthy();
+    expect(screen.queryByText(entry.text)).toBeNull();
+  });
+
   it('filters assignments and handoffs across pages, independently of the member',async()=>{
     const get=vi.fn(async (path:string)=>path.includes('transfers_only=true') ? feed :
       records(entry,{kind:'PROGRESS',text:'Background note'}));
@@ -161,7 +291,7 @@ describe('Collaboration history',()=>{
     const {rerender}=fixture(get);
     await screen.findByText(entry.text);
     fireEvent.change(selector(),{target:{value:'s-a'}});
-    expect(get).toHaveBeenLastCalledWith(root+'&session_id=s-a');
+    await waitFor(()=>expect(get).toHaveBeenLastCalledWith(root+'&session_id=s-a'));
     expect(screen.queryByText(entry.text)).toBeNull();
     fireEvent.change(selector(),{target:{value:'s-b'}});
     expect(await screen.findByText('Other station')).toBeTruthy();
@@ -234,7 +364,7 @@ describe('Collaboration history',()=>{
       screen.queryByText('The return trip was confirmed.')?120:-20,400,100));
     box.scrollTop=180;
     fireEvent.scroll(box);
-    await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
     expect(box.scrollTop).toBe(320);
     fireEvent.click(button(/New entries/));
     expect(box.scrollTop).toBe(0);
@@ -247,7 +377,7 @@ describe('Collaboration history',()=>{
     const {rerender,get}=fixture();
     await act(async()=>{});
     expect(get).toHaveBeenCalledTimes(1);
-    await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
     expect(get).toHaveBeenCalledTimes(2);
     hidden.mockReturnValue(true);
     fireEvent(document,new Event('visibilitychange'));
@@ -259,5 +389,75 @@ describe('Collaboration history',()=>{
     rerender('work',false);
     await act(async()=>{await vi.advanceTimersByTimeAsync(10000);});
     expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it('quietly marks each successful active sync, keeps focus, and backs off to idle polling',async()=>{
+    vi.useFakeTimers();
+    const inactive={...feed,active:false};
+    const get=vi.fn(async (_path:string)=>inactive).mockResolvedValueOnce(feed).mockResolvedValueOnce(feed);
+    fixture(get);
+    await act(async()=>{});
+    const sync=screen.getByTitle('Last successful sync');
+    const first=sync.getAttribute('datetime');
+    expect(sync.textContent).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(screen.getByText(/Auto-updating/)).toBeTruthy();
+    const selected=button(/Receiving run/);
+    selected.focus();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(999);});
+    expect(get).toHaveBeenCalledTimes(1);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(sync.getAttribute('datetime')).not.toBe(first);
+    expect(document.activeElement).toBe(selected);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+    expect(screen.queryByText(/Auto-updating/)).toBeNull();
+    expect(get).toHaveBeenCalledTimes(3);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(11999);});
+    expect(get).toHaveBeenCalledTimes(3);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
+  it('backs off repeated failures without advancing the sync clock, then returns to one second',async()=>{
+    vi.useFakeTimers();
+    const get=vi.fn(async (_path:string)=>feed).mockResolvedValueOnce(feed)
+      .mockRejectedValueOnce(new ApiRequestError('Busy',503)).mockRejectedValueOnce(new ApiRequestError('Busy',503));
+    fixture(get,'zh-CN');
+    await act(async()=>{});
+    const synced=()=>screen.getByTitle('上次同步成功').getAttribute('datetime');
+    const stamp=synced();
+    expect(screen.getByText(/自动更新/)).toBeTruthy();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(2999);});
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/保留上次读取的记录/)).toBeTruthy();
+    expect(synced()).toBe(stamp);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(4000);});
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(synced()).toBe(stamp);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(synced()).not.toBe(stamp);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+    expect(get).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not overlap slow polls or lose a request for an earlier page',async()=>{
+    vi.useFakeTimers();
+    let resolve!:(page:TimelinePage)=>void;
+    const get=vi.fn(async (_path:string):Promise<TimelinePage>=>records({id:'old',text:'Previous week'}))
+      .mockResolvedValueOnce(more).mockImplementationOnce(()=>new Promise<TimelinePage>(ok=>{resolve=ok;}));
+    fixture(get);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(6000);});
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(button('Refresh')).toBeTruthy();
+    expect(screen.queryByText(/Updating…/)).toBeNull();
+    fireEvent.click(button('Load earlier entries'));
+    fireEvent.click(button('Load earlier entries'));
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async()=>resolve(more));
+    expect(get.mock.calls).toEqual([[root],[root],[root+'&before=a%2B%2F%3D']]);
+    expect(screen.getByText('Previous week')).toBeTruthy();
+    expect(screen.getByText(entry.text)).toBeTruthy();
   });
 });

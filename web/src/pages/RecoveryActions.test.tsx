@@ -1,8 +1,4 @@
-/**
- * Recovery action wiring tests. The fetch mock verifies the exact frozen
- * request bodies ({}, {}, {confirm:true}); the view is always re-read after
- * a mutation; failures surface only the stable backend reason_code.
- */
+/** Checkpoint creation and isolated testing are the only settings actions. */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -36,7 +32,7 @@ const BASE_VIEW = {
   actual_restore_status: 'NOT_RUN',
   recovery_verified: false,
   verified_at: null,
-  capabilities: { create_checkpoint: true, test_restore: true, restore: true },
+  capabilities: { create_checkpoint: true, test_restore: true, restore: false },
   limitations: ['PRODUCT_CONFIG_TARGET_ONLY'],
 };
 
@@ -135,29 +131,33 @@ describe('Recovery actions', () => {
     );
   });
 
-  it('Restore sends {confirm:true} only after typing the confirmation word', async () => {
-    const { client, calls } = buildClient(() => withItem(GOOD_ITEM), {
-      body: { ...CREATED, reason_code: 'RECOVERY_RESTORED_AND_VERIFIED' },
-    });
+  it('never offers a direct write even if an older Core advertises it', async () => {
+    const { client, calls } = buildClient(() => ({
+      ...withItem(GOOD_ITEM),
+      capabilities: { ...BASE_VIEW.capabilities, restore: true },
+    }), { body: CREATED });
     render(<RecoveryPage client={client} />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
-    const dialog = await screen.findByRole('alertdialog');
-    expect(calls.filter((c) => c.method === 'POST').length).toBe(0);
+    await screen.findByRole('button', { name: 'Test Restore' });
+    expect(screen.getByText(/File → File recovery/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(0);
+  });
 
-    const submit = Array.from(dialog.querySelectorAll('button')).find(
-      (b) => b.getAttribute('type') === 'submit',
-    )!;
-    expect(submit.hasAttribute('disabled')).toBe(true);
+  it.each(['disabled', 'degraded'])('leaves checkpoints readable when actions are %s', async mode => {
+    const { client, calls } = buildClient(() => ({
+      ...withItem(GOOD_ITEM),
+      status: mode === 'degraded' ? 'DEGRADED' : 'AVAILABLE',
+      capabilities: { create_checkpoint: mode === 'degraded', test_restore: mode === 'degraded', restore: true },
+    }), { body: CREATED });
+    render(<RecoveryPage client={client} />);
 
-    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: 'Yes' } });
-    expect(submit.hasAttribute('disabled')).toBe(false);
-    fireEvent.submit(dialog.querySelector('form')!);
-
-    const posts = () => calls.filter((c) => c.method === 'POST');
-    await waitFor(() => expect(posts().length).toBe(1));
-    expect(posts()[0].path).toBe('/api/v1/recovery/42/restore');
-    expect(posts()[0].body).toEqual({ confirm: true });
+    expect(await screen.findByText('checkpoint 42')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create Checkpoint' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test Restore' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
+    expect(calls.filter(c => c.method === 'POST')).toHaveLength(0);
   });
 
   it('failed action surfaces only the stable backend reason_code', async () => {
@@ -180,7 +180,7 @@ describe('Recovery actions', () => {
     render(<RecoveryPage client={client} />);
 
     expect((await screen.findByRole('button', { name: 'Test Restore' })).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Restore' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
     // Create is still allowed: it is the way out of R0.
     expect(screen.getByRole('button', { name: 'Create Checkpoint' }).hasAttribute('disabled')).toBe(false);
   });

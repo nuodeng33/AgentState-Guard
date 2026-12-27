@@ -102,8 +102,11 @@ class ExecutionRuntime:
             self.accepting = False
 
     def _startup_reconcile(self):
+        from .steering import recover_steering
+
         finalizing = []
         with self.journal() as service, service.db.transaction() as conn:
+            recover_steering(service, conn)
             for pending_id, in conn.execute("SELECT id FROM work_pending_instructions WHERE state='PENDING'").fetchall():
                 service._pending_transition(conn, service._pending_row(pending_id), 'HELD', 'CORE_RESTARTED', now())
             for run_id, dispatch_state, state, result_json, session_id in conn.execute('SELECT id,dispatch_state,state,result_json,session_id FROM work_runs WHERE state IN (' + ','.join('?' * len(ACTIVE)) + ')', ACTIVE).fetchall():
@@ -354,6 +357,7 @@ class ExecutionRuntime:
                     if self.stop_event.is_set() or self.channels.get(session_id) is not channel:
                         raise WorkError('SESSION_CONNECTION_INTERRUPTED')
                     service.session_ready(session_id, native_id, generation, {**capabilities, 'send': True, 'stream': True,
+                        'steer': session['provider'] == 'CODEX' and isinstance(provider, CodexProvider) and capabilities.get('steer') is True,
                         'responses': capabilities.get('responses', True), 'cancel': True, 'ownership': 'ASG_MANAGED'})
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             reason = getattr(exc, 'reason_code', getattr(exc, 'code', 'SESSION_CONNECTION_FAILED'))
@@ -712,8 +716,25 @@ class ExecutionRuntime:
                         return
                     if file_result.get('version_id'):
                         conn.execute("INSERT OR IGNORE INTO protection_version_dependencies VALUES ('run',?,?)", (run_id, file_result['version_id']))
+                    if file_result['status'] == 'AVAILABLE' and file_result['version_id'] != row['baseline_id']:
                         task = json.loads(row['input_json']).get('task') or {}
-                        conn.execute("INSERT OR IGNORE INTO protection_work_links SELECT ?,'batch',id,?,'OBSERVED_DURING_MANAGED_RUN',? FROM protection_changes WHERE scope_id=? AND after_id=?", (row['work_id'], task.get('id') or '', now(), row['scope_id'], file_result['version_id']))
+                        # Background captures can add intermediate versions. Only
+                        # link proven edges after this run's baseline, never its
+                        # incoming batch, an unrelated branch, or a stale head.
+                        conn.execute("""
+                            WITH RECURSIVE chain(id,parent_id) AS (
+                                SELECT id,parent_id FROM protection_versions WHERE id=:head AND scope_id=:scope
+                                UNION
+                                SELECT v.id,v.parent_id FROM protection_versions v
+                                JOIN chain c ON v.id=c.parent_id WHERE v.scope_id=:scope AND c.id<>:base
+                            )
+                            INSERT OR IGNORE INTO protection_work_links
+                            SELECT :work,'batch',b.id,:task,'OBSERVED_DURING_MANAGED_RUN',:at
+                            FROM protection_changes b JOIN chain c ON b.after_id=c.id AND b.before_id=c.parent_id
+                            WHERE b.scope_id=:scope AND c.id<>:base AND b.operation_id IS NULL
+                              AND EXISTS(SELECT 1 FROM chain WHERE id=:base)""",
+                            {'head': file_result['version_id'], 'base': row['baseline_id'], 'scope': row['scope_id'],
+                             'work': row['work_id'], 'task': task.get('id') or '', 'at': now()})
                     service.append(conn, run_id, 'RUN_COMPLETED', {'state': state, 'file_result': file_result,
                                    **({'reason_code': issue} if issue else {})})
                     conn.execute('UPDATE work_runs SET state=?,file_result_json=?,reason_code=?,revision=revision+1,completed_at=?,updated_at=? WHERE id=?',
@@ -812,6 +833,10 @@ class ExecutionRuntime:
                 service.append(conn, run_id, 'CANCEL_SENT', {})
         except (OSError, RuntimeError, ValueError):
             self._fail_run(run_id, 'UNCERTAIN', 'RUN_CANCEL_UNCONFIRMED')
+
+    def steer(self, work_id, session_id, run_id, command):
+        from .steering import steer
+        return steer(self, work_id, session_id, run_id, command)
 
     def send_response(self, session_id, run_id, command):
         try:

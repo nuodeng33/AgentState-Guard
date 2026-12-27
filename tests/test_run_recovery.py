@@ -1,12 +1,16 @@
 """Exercise lost-turn handoff via Work HTTP and isolated provider fixtures."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import psutil
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from agentguard.api.protection import protection_router
 from agentguard.evidence.ledger import verify_ledger
 from agentguard.execution import recovery
 from agentguard.recovery.scope_concurrency import active_run_conflict
@@ -199,6 +203,106 @@ def test_lost_send_requires_stop_and_review_of_current_snapshot_before_handoff(
             and team.owner["sends"] == 1
         )
         control(team, "stop")
+
+
+def test_confirmed_handoffs_allow_only_verified_new_and_legacy_run_previews(
+    team, monkeypatch
+):
+    lead, _, rid = simulate_unconfirmed_send(team, monkeypatch)
+    path = team.root + f"/runs/{rid}/recovery"
+    with restart(team) as runtime:
+        wait_for(lambda: status(team), lambda t: t["state"] == "HELD")
+        control(team, "stop")
+        workspace = inspect(team, path)["workspace"]
+        file = Path(workspace["scope_root"]) / "handoff.txt"
+        file.write_text("Preserve this file until confirmed.", encoding="utf-8")
+        review = inspect(team, path)
+        reply = team.client.post(path, json=decision(review, external_verified=True))
+        assert reply.status_code == 200, reply.text
+        scope = workspace["scope_id"]
+        with runtime.service() as svc:
+            handoff = svc.run(team.work, lead, rid)["file_result"]
+            assert (
+                handoff["scope_id"] == scope
+                and handoff["reason_code"] == "RUN_HANDOFF_SNAPSHOT"
+            )
+        app = FastAPI()
+        app.include_router(protection_router(runtime.protection))
+        with TestClient(app) as client:
+            changes = team.root + f"/runs/{rid}/file-changes"
+            params = {"scope_id": scope, "session_id": lead}
+
+            def replace_receipt(files):
+                with runtime.journal() as svc, svc.db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE work_runs SET file_result_json=? WHERE id=?",
+                        (json.dumps(files), rid),
+                    )
+
+            fresh = client.get(changes, params=params)
+            assert fresh.status_code == 200, fresh.text
+            [entry] = fresh.json()["files"]
+            assert entry["relative_path"] == file.name
+            request = {
+                **params,
+                "work_id": team.work,
+                "run_id": rid,
+                "file_ids": [entry["file_id"]],
+            }
+            legacy = {key: value for key, value in handoff.items() if key != "scope_id"}
+            detail = team.root + f"/runs/{rid}"
+            recent = team.root + f"/sessions/{lead}/runs"
+            for files in (handoff, legacy):
+                replace_receipt(files)
+                for view in ("full", "summary"):
+                    record = team.client.get(detail, params={"view": view}).json()
+                    assert record["file_result"] == handoff
+                [item] = team.client.get(recent).json()["items"]
+                assert item["id"] == rid and item["file_result"] == handoff
+                assert client.get(changes, params=params).json() == fresh.json()
+                for mode in ("undo_run", "undo_run_content"):
+                    preview = client.post(
+                        "/api/v1/recovery/previews", json={**request, "mode": mode}
+                    )
+                    assert (
+                        preview.status_code == 200
+                        and preview.json()["status"] == "READY"
+                    ), preview.text
+                with runtime.journal() as svc:
+                    row = svc.one("work_runs", rid)
+                    assert (
+                        row["state"] == "INTERRUPTED"
+                        and json.loads(row["file_result_json"]) == files
+                    )
+            for invalid in (
+                {**legacy, "scope_id": None},
+                {**legacy, "scope_id": str(uuid4())},
+                {**legacy, "version_id": legacy["baseline_id"]},
+                {**legacy, "reason_code": "RUN_COMPLETED"},
+            ):
+                replace_receipt(invalid)
+                assert team.client.get(detail).json()["file_result"] == invalid
+                assert client.get(changes, params=params).status_code == 410
+                assert (
+                    client.post(
+                        "/api/v1/recovery/previews",
+                        json={**request, "mode": "undo_run_content"},
+                    ).status_code
+                    == 410
+                )
+            replace_receipt(legacy)
+            with runtime.journal() as svc, svc.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE work_runs SET history_status='SUMMARY_ONLY' WHERE id=?",
+                    (rid,),
+                )
+            assert client.get(changes, params=params).status_code == 410
+            assert team.client.get(detail).json()["file_result"] == legacy
+            assert (
+                file.read_text(encoding="utf-8")
+                == "Preserve this file until confirmed."
+            )
+            assert team.owner["sends"] == 0
 
 
 def test_active_channel_requires_an_explicit_separate_disconnect_before_release(team):

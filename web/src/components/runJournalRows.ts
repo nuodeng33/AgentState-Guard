@@ -109,6 +109,10 @@ const records:Record<string,Caption>={
   RESPONSE_INTENT:['已记录答复，等待发送','Response recorded, awaiting dispatch'],
   RESPONSE_DISPATCH_INTENT:['正在发送答复','Sending response'],
   RESPONSE_SENT:['答复已发出','Response sent'],
+  STEER_INTENT:['你补充的要求','Your guidance'],
+  STEER_ACCEPTED:['当前轮次已接收补充要求','Guidance accepted for this turn'],
+  STEER_REJECTED:['本次引导未被接收','Guidance rejected'],
+  STEER_UNCERTAIN:['引导是否送达待核实','Guidance receipt unconfirmed'],
   CANCEL_REQUESTED:['已请求停止','Stop requested'],CANCEL_SENT:['停止指令已发出','Stop command sent'],
   RECONCILIATION:['已核对原执行状态','Run status reconciled'],
   RUN_COMPLETED:['ASG 确认执行结束','ASG confirmed completion'],
@@ -122,6 +126,25 @@ const decisions:Record<string,Caption>={
 };
 function caption(dict:Record<string,Caption>,v:unknown,i:number) {
   return typeof v==='string' && Object.prototype.hasOwnProperty.call(dict,v) ? dict[v][i] : undefined;
+}
+
+const steerFailures:Record<string,Caption>={
+  STEER_UNSUPPORTED:['此成员不支持中途引导。','This agent does not support mid-run guidance.'],
+  STEER_RUN_NOT_ACTIVE:['这次执行当前无法接收引导。','This run cannot accept guidance right now.'],
+  STEER_TARGET_CHANGED:['执行目标已变化，请核对成员和当前轮次。','The target changed. Check the agent and turn.'],
+  STEER_UNCONFIRMED:['有一条引导尚未核实，请先核对回执。','Check the previous guidance receipt first.'],
+  STEER_JOURNAL_LIMIT:['执行记录已达上限，无法继续补充。','Run activity is full. No further guidance can be sent.'],
+  WORK_REQUIREMENT_CHANGED:['需求已变更，请核对当前轮次。','Requirements changed. Check the current turn.'],
+  WORK_STAGE_TASK_CHANGED:['阶段或负责人已变更，请核对任务后再引导。','The stage or assignee changed. Review the task before sending guidance.'],
+  STAGE_PLAN_INPUT_CHANGED:['执行计划已变更，请核对当前阶段。','The plan changed. Check the current stage.'],
+  EXECUTION_SCOPE_PLACEMENT_CHANGED:['工作目录位置已变更，请核对保护目录。','The workspace moved. Check the protected directory.'],
+  WORK_REQUEST_INVALID:['请检查补充要求，最多 4000 字。','Check the guidance. Use up to 4,000 characters.'],
+  RUN_REVISION_CONFLICT:['执行状态已变化，请核对最新进度。','The run changed. Check the latest progress.'],
+  WORK_CONTENT_SENSITIVE:['补充要求含疑似凭据，请移除后再发送。','Remove possible credentials before sending.'],
+  STEER_INPUT_INVALID:['请输入不超过 4000 字的补充要求。','Enter up to 4,000 characters of guidance.'],
+};
+export function steerFailure(code:unknown,zh:boolean) {
+  return caption(steerFailures,code,zh?0:1);
 }
 
 function actionLabel(payload:Record<string,unknown>,i:number) {
@@ -193,6 +216,14 @@ export function journalRows(events:RunEvent[],zh:boolean,role?:string):RunRow[] 
     const {seq,kind}=event;
     const identity={seq,end:seq,time:event.created_at,kind};
     if(isPrivate(p))continue;
+    if(['STEER_INTENT','STEER_ACCEPTED','STEER_REJECTED','STEER_UNCERTAIN'].includes(kind)){
+      const intent=kind==='STEER_INTENT',warning=kind==='STEER_REJECTED' || kind==='STEER_UNCERTAIN';
+      const text=intent && typeof p.input==='string' ? publicText(p.input).slice(0,4000) :
+        warning ? steerFailure(p.reason_code,zh) : undefined;
+      rows.push({...identity,group:intent || warning ? 'action':'receipt',tone:warning ? 'attention' : undefined,
+        caption:records[kind][i],text});
+      continue;
+    }
     if(kind==='TEXT' || kind==='MESSAGE'){
       if(typeof p.text!=='string' || (kind==='MESSAGE' && p.role && !['assistant','agent'].includes(String(p.role))))continue;
       const item=p.item_id;

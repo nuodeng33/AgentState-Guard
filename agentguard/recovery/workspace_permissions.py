@@ -184,6 +184,8 @@ class _WindowsSecurityApi(Protocol):
 
     def set_dacl_sddl(self, path: Path, dacl_sddl: str) -> None: ...
 
+    def set_staged_dacl(self, path: Path, dacl_sddl: str) -> None: ...
+
 
 class WindowsPermissionBackend:
     def __init__(self, *, api: _WindowsSecurityApi | None = None) -> None:
@@ -240,6 +242,31 @@ class WindowsPermissionBackend:
             raise PermissionCapabilityError(
                 "WORKSPACE_PERMISSION_VERIFY_UNAVAILABLE"
             ) from exc
+
+    def stage(self, path: Path, proof: PermissionProof) -> bool:
+        """Verify a new, isolated file before publication, never change the live ACL.
+
+        An unprotected DACL may be recomputed against the *private* staging
+        directory. Preserve the inherited entries captured at the destination
+        instead. The caller must recheck the full proof before and after moving.
+        """
+        self.apply(path, proof)
+        if self.verify(path, proof):
+            return False
+        acl = str(proof.values["dacl_sddl"])
+        if "P" not in acl[2:].partition("(")[0]:
+            try:
+                self._api.set_staged_dacl(path, acl)
+            except OSError as exc:
+                reason = (
+                    "WORKSPACE_PERMISSION_APPLY_DENIED"
+                    if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5
+                    else "WORKSPACE_PERMISSION_APPLY_UNAVAILABLE"
+                )
+                raise PermissionCapabilityError(reason) from exc
+        if not self.verify(path, proof):
+            raise PermissionCapabilityError("WORKSPACE_STAGING_MISMATCH")
+        return True
 
 
 class _CtypesWindowsSecurityApi:
@@ -300,6 +327,10 @@ class _CtypesWindowsSecurityApi:
             ctypes.POINTER(wintypes.BOOL),
         ]
         self._advapi32.GetSecurityDescriptorDacl.restype = wintypes.BOOL
+        self._advapi32.SetFileSecurityW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+        ]
+        self._advapi32.SetFileSecurityW.restype = wintypes.BOOL
         self._advapi32.SetNamedSecurityInfoW.argtypes = [
             wintypes.LPWSTR,
             wintypes.DWORD,
@@ -352,6 +383,21 @@ class _CtypesWindowsSecurityApi:
                 self._kernel32.LocalFree(ctypes.cast(text, ctypes.c_void_p))
             if descriptor:
                 self._kernel32.LocalFree(descriptor)
+
+    def set_staged_dacl(self, path: Path, dacl_sddl: str) -> None:
+        """Set exactly the captured ACL on the helper's staged copy."""
+        descriptor = ctypes.c_void_p()
+        if not self._advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            dacl_sddl, self._SDDL_REVISION_1, ctypes.byref(descriptor), None
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not self._advapi32.SetFileSecurityW(
+                str(path), self._DACL_SECURITY_INFORMATION, descriptor
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            self._kernel32.LocalFree(descriptor)
 
     def set_dacl_sddl(self, path: Path, dacl_sddl: str) -> None:
         descriptor = ctypes.c_void_p()

@@ -8,9 +8,9 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agentguard.core.sanitizer import contains_sensitive_data
 from agentguard.evidence.canonical import canonical_json
 
+from .protection_helper import sensitive_file
 from .workspace_permissions import (
     PermissionBackend,
     PermissionCapabilityError,
@@ -39,21 +39,6 @@ _EXCLUDED_DIRECTORIES = frozenset(
 _EXCLUDED_SUFFIXES = frozenset(
     {".class", ".dll", ".dylib", ".exe", ".o", ".obj", ".pyc", ".pyo", ".so"}
 )
-_SENSITIVE_NAMES = frozenset(
-    {
-        ".env",
-        ".npmrc",
-        ".pypirc",
-        "credentials",
-        "credentials.json",
-        "id_dsa",
-        "id_ecdsa",
-        "id_ed25519",
-        "id_rsa",
-        "secrets.json",
-    }
-)
-_SENSITIVE_SUFFIXES = frozenset({".key", ".p12", ".pfx", ".pem"})
 
 
 @dataclass(frozen=True)
@@ -289,9 +274,7 @@ def scan_workspace(
                     return False
                 continue
             digest = hashlib.sha256(content).hexdigest()
-            if _sensitive_name(path) or contains_sensitive_data(
-                content.decode("utf-8", errors="replace")
-            ):
+            if sensitive_file(relative, content):
                 if not add(
                     WorkspaceCoverageEntry(
                         relative_path=relative,
@@ -535,13 +518,6 @@ def _is_reparse(info: os.stat_result) -> bool:
     return bool(
         _REPARSE_POINT
         and getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
-    )
-
-
-def _sensitive_name(path: Path) -> bool:
-    return (
-        path.name.casefold() in _SENSITIVE_NAMES
-        or path.suffix.casefold() in _SENSITIVE_SUFFIXES
     )
 
 

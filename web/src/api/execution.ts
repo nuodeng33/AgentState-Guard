@@ -3,7 +3,7 @@ import { readDesktop, readThread, type AgentDesktop, type CodexThread } from './
 
 export interface ManagedCapabilities {
   create: boolean; continue: boolean; send: boolean; stream: boolean;
-  cancel: boolean; fork: boolean; write: boolean; responses?: boolean;
+  cancel: boolean; fork: boolean; write: boolean; responses?: boolean; steer?: boolean;
 }
 
 export interface WorkSession {
@@ -35,6 +35,8 @@ export interface ChangeReference {
 
 export interface ExecutionRun {
   id: string; session_id: string; requirement_version: number; status: RunStatus;
+  baseline_id?: string;
+  steer_ready?: boolean;
   teamRole?: 'PLAN'|'EXECUTE'|'REVIEW';
   desktop?: AgentDesktop | null;
   sharedContext?: SharedContext;
@@ -137,6 +139,7 @@ export function normalizeSession(value: unknown): WorkSession {
     },
     revision: number(item.revision), reason_code: reason(item.reason_code ?? item.reason),
     capabilities: { create: capabilities.create === true, continue: capabilities.continue === true,
+      steer: item.provider==='CODEX' && capabilities.steer===true,
       send: capabilities.send === true, stream: capabilities.stream === true, cancel: capabilities.cancel === true,
       fork: capabilities.fork === true, write: capabilities.write === true,
       responses: typeof capabilities.responses === 'boolean' ? capabilities.responses : undefined } };
@@ -155,6 +158,8 @@ export function normalizeRun(value: unknown): ExecutionRun {
     snapshot.authorization ? readDesktop(object(snapshot.authorization).desktop) ?? null : undefined;
   return { id, session_id: text(item.session_id), requirement_version: number(item.requirement_version),
     desktop,
+    baseline_id: text(item.baseline_id) || undefined,
+    steer_ready: item.dispatch_state==='ACCEPTED' && !!text(item.native_turn_id).trim(),
     teamRole: role==='PLAN' || role==='EXECUTE' || role==='REVIEW' ? role : undefined,
     status: ['PREPARING', 'QUEUED', 'DISPATCHING', 'RUNNING', 'WAITING_APPROVAL', 'WAITING_INPUT', 'CANCELLING', 'FINALIZING', 'COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED', 'UNCERTAIN'].includes(status) ? status as RunStatus : 'UNCERTAIN',
     sharedContext: readSharedContext(object(item.input).shared_context),

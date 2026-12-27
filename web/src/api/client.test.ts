@@ -534,6 +534,45 @@ describe('existing edit methods', () => {
 
 
 describe('finite API response deadlines', () => {
+  const steer = '/api/v1/works/w/sessions/s/runs/r/steer';
+  const files = '/api/v1/works/w/runs/r/file-changes?session_id=s&scope_id=scope-1';
+  it('waits for a late steering receipt without sending a second command', async () => {
+    vi.useFakeTimers();
+    try {
+      const body = { request_id: 'original', expected_revision: 5, input: 'Keep the heading.' };
+      const receipt = { request_id: body.request_id, session_id: 's', run_id: 'r', state: 'ACCEPTED' };
+      const { fetchImpl, calls } = mockPostFetch([
+        () => jsonResponse({ token: 'a' }),
+        () => new Promise(resolve => setTimeout(() => resolve(jsonResponse(receipt)), 11000)),
+      ]);
+      expect(await timed(createApiClient(fetchImpl).post(steer, body), 11000)).toEqual(receipt);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toMatchObject({ method: 'POST', path: steer, body });
+    } finally { vi.useRealTimers(); }
+  });
+  it.each([
+    ['POST', steer, 20000],
+    ['GET', files, 60000],
+    ['GET', steer, 5000],
+    ['POST', files, 5000],
+    ['POST', steer + '/extra', 5000],
+    ['POST', steer + '?x=1', 5000],
+    ['GET', files + '&extra=1', 5000],
+    ['GET', '/api/v1/works/w/runs/r/file-changes?session_id=s', 5000],
+  ] as const)('bounds %s %s at %i ms without replay', async (method, path, deadline) => {
+    vi.useFakeTimers();
+    try {
+      const { fetchImpl, calls } = mockFetch([() => jsonResponse({ token: 'a' }), () => new Promise(() => {})]);
+      const client = createApiClient(fetchImpl);
+      const pending = (method === 'GET' ? client.get(path) : client.post(path, {})).catch(error => error);
+      let done = false; void pending.then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({ reasonCode: 'API_REQUEST_TIMEOUT' });
+      expect(calls.map(call => call.path)).toEqual(['/api/session', path]);
+    } finally { vi.useRealTimers(); }
+  });
   it('allows the Core two minutes to start an existing session without replaying the dispatch',async()=>{
     vi.useFakeTimers();
     try {

@@ -181,8 +181,8 @@ describe('work navigation recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: /All work/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Visible work/ }));
     await screen.findByText('Readable requirement');
-    expect(screen.getByRole('status').textContent).toContain('Workspace not saved');
-    expect(screen.getByRole('button', { name: 'Save workspace' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('Save not confirmed');
+    expect(screen.getByRole('button', { name: 'Retry save' })).toBeTruthy();
   });
   it('starts saving the previous workspace immediately when switching directly in the sidebar', async () => {
     const otherId = '33333333-3333-4333-8333-333333333333';

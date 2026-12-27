@@ -24,6 +24,7 @@ from agentguard.execution.models import (
     SessionMutation,
     StartRun,
     StartTeam,
+    SteerRun,
     StopDesktop,
     TeamFilesPreview,
     WorkSharing,
@@ -52,6 +53,11 @@ def execution_router(runtime, planner=lambda: None):
             # Polling the timeline does not need a second database connection for file protection.
             with (runtime.journal() if not write and method in journal_reads else runtime.service()) as service:
                 result = getattr(service, method)(*args, **kwargs)
+            if method in {'sessions', 'session'}:
+                for row in result['items'] if method == 'sessions' else [result]:
+                    capabilities = row['capabilities']
+                    capabilities['steer'] = (row['provider'] == 'CODEX' and row['state'] == 'READY'
+                                             and capabilities.get('steer') is True)
             if write:
                 runtime.notify()
             return result
@@ -266,6 +272,10 @@ def execution_router(runtime, planner=lambda: None):
             return JSONResponse({'reason_code':error.code},status_code=error.status,headers=headers)
         except (OSError, RuntimeError, ValueError, sqlite3.Error, KeyError, TypeError):
             return JSONResponse({'reason_code':'EXECUTION_STORAGE_UNAVAILABLE'},status_code=503,headers=headers)
+
+    @router.post('/{session_id}/runs/{run_id}/steer')
+    def steer(work_id: UUID, session_id: UUID, run_id: UUID, command: SteerRun):
+        return private_action(runtime.steer, str(work_id), str(session_id), str(run_id), command)
 
     @router.post('/{session_id}/codex-archive')
     def archive_codex(work_id: UUID, session_id: UUID, command: CodexArchive):

@@ -30,7 +30,8 @@ SESSION_ID = re.compile(r'[A-Za-z0-9_.:-]{1,128}\Z')
 EXCLUDED_DIRS = frozenset({'.agentguard', '.git', '.gradle', '.hg', '.idea', '.svn', '.venv',
                            '__pycache__', 'build', 'dist', 'node_modules', 'target', 'venv'})
 EXCLUDED_SUFFIXES = frozenset({'.class', '.dll', '.dylib', '.exe', '.o', '.obj', '.pyc', '.pyo', '.so'})
-SENSITIVE_NAMES = frozenset({'.env', '.npmrc', '.pypirc', 'credentials', 'credentials.json',
+SENSITIVE_NAMES = frozenset({'.env', '.envrc', '.npmrc', '.pypirc', 'credentials', 'credentials.json',
+                              '.credentials.json', '.credentials.yaml', '.credentials.yml',
                               'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_rsa', 'secrets.json'})
 SENSITIVE_SUFFIXES = frozenset({'.key', '.p12', '.pfx', '.pem'})
 SENSITIVE = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
@@ -42,7 +43,35 @@ SENSITIVE = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r'(ghp_|gho_|ghu_|ghs_|ghr_)[a-zA-Z0-9]{36,}', r'xox[baprs]-[a-zA-Z0-9-]{10,}',
     r'-----BEGIN (RSA |EC |DSA )?PRIVATE KEY-----',
     r'(api[_-]?key|apikey|apiKey)\s*[=:]\s*[\'\"]?([a-zA-Z0-9_\-.]{10,})',
+    # A quoted key ends before the colon. Restrict matches to credential
+    # fields with a string value, not token counts, schemas or flags.
+    r'''["'](?:(?:openai|anthropic|deepseek)[_-]?)?api[_-]?key["']\s*:\s*(?:"[^"]|'[^'])''',
+    r'''["'](?:(?:access|refresh|id|auth|session)[_-]?token|password|passwd|client[_-]?secret)["']\s*:\s*(?:"[^"]|'[^'])''',
+    r'''["'](?:token|secret)["']\s*:\s*(?:"[^"\r\n]{8}|'[^'\r\n]{8})''',
+    r'''["'](?:authorization|auth)["']\s*:\s*["']bearer\s+[A-Za-z0-9_.-]{8,}''',
 ))
+
+
+def sensitive_path(relative_path):
+    """Shared with the native scanner. Match whole filenames across platforms."""
+    if not relative_path:
+        return False
+    path = PurePosixPath(str(relative_path).replace('\\', '/').casefold())
+    name = path.name
+    if name == 'auth.json' and (len(path.parts) == 1 or path.parent.name == '.codex'):
+        return True
+    if name.startswith('.env.') and not name.endswith(('.example', '.sample', '.template', '.dist')):
+        return True
+    return name in SENSITIVE_NAMES or path.suffix in SENSITIVE_SUFFIXES
+
+
+def sensitive_file(relative_path, content):
+    """Keep the exact same decision in Core and in the standalone helper."""
+    if sensitive_path(relative_path):
+        return True
+    encoding = 'utf-16' if content.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8'
+    text = content.decode(encoding, errors='ignore')
+    return any(len(m.group(0)) >= 10 for p in SENSITIVE for m in p.finditer(text))
 
 
 class HelperError(Exception):
@@ -384,10 +413,7 @@ def _scan(root: Path) -> dict:
                     entry = _metadata(relative, 'FILE', 'unreachable', 'WORKSPACE_CONTENT_UNREACHABLE', info.st_size, info)
                 else:
                     digest = _digest(content)
-                    text = content.decode('utf-8', errors='replace')
-                    sensitive = (path.name.casefold() in SENSITIVE_NAMES
-                                 or path.suffix.casefold() in SENSITIVE_SUFFIXES
-                                 or any(len(m.group(0)) >= 10 for p in SENSITIVE for m in p.finditer(text)))
+                    sensitive = sensitive_file(relative, content)
                     if sensitive or total + len(content) > LIMIT_TOTAL:
                         why = 'WORKSPACE_SENSITIVE_AUDIT_ONLY' if sensitive else 'WORKSPACE_TOTAL_SIZE_LIMIT_AUDIT_ONLY'
                         entry = {'relative_path': relative, 'object_kind': 'FILE', 'category': 'audit_only',
@@ -514,6 +540,8 @@ def _validate_entry(entry: object, relative: str) -> bytes | None:
         raise HelperError('WORKSPACE_ENTRY_INVALID') from exc
     if len(content) > LIMIT_FILE or entry.get('size') != len(content) or entry.get('content_digest') != _digest(content):
         raise HelperError('WORKSPACE_ENTRY_INVALID')
+    if sensitive_file(relative, content):
+        raise HelperError('WORKSPACE_SENSITIVE_AUDIT_ONLY')
     return content
 
 
@@ -562,6 +590,10 @@ def _live_entry(target: Path, relative: str, *, allow_two_links: bool = False) -
     if observed is None:
         return None
     facts, content = observed
+    # A concurrent edit may have displaced a credential file after preflight.
+    # Never copy that unexpected plaintext into a recovery receipt.
+    if sensitive_file(relative, content):
+        raise HelperError('WORKSPACE_SENSITIVE_AUDIT_ONLY')
     return {'relative_path': relative, 'object_kind': 'FILE', 'category': 'restorable',
             'reason_code': 'WORKSPACE_RESTORABLE', 'size': facts['size'],
             'content_digest': facts['content_digest'], 'observation_digest': facts['content_digest'],
@@ -579,6 +611,34 @@ def _matches(live: dict | None, entry: dict | None) -> bool:
         return PermissionProof.from_dict(live['permission_proof']).matches(
             PermissionProof.from_dict(entry['permission_proof']))
     return live['permission_proof']['digest'] == entry['permission_proof']['digest']
+
+
+def _displaced(path, relative, record):
+    """Report pre-move rights only for the exact object saved in isolation.
+
+    When moved into a private directory, Windows can protect the old
+    object's DACL and turn inherited ACEs into identical explicit ones.
+    Never use this comparison for live content or a replacement file.
+    """
+    old = _live_entry(path, relative)
+    expected = record.get('expected')
+    if os.name != 'nt' or not old or not expected or 'displaced_id' not in record:
+        return old
+    stat_info = path.lstat()
+    if (path.suffix != '.old' or not stat_info.st_ino
+            or record['displaced_id'] != [stat_info.st_dev, stat_info.st_ino]):
+        raise HelperError('WORKSPACE_TARGET_CHANGED')
+    proof = expected['permission_proof']
+    actual = old['permission_proof']['values']
+    acl = proof['values']['dacl_sddl']
+    # Limit the conversion to simple file ACLs. Preserve order, every mask,
+    # SID, allow/deny bit and file attribute. Complex ACLs stay fail-closed.
+    if (re.fullmatch(r'D:(?:AI)?(?:\([AD];(?:ID)?;[^;()]+;;;[^;()]+\))+', acl)
+            and ';ID;' in acl and actual['attributes'] == proof['values']['attributes']
+            and 'D:P' + acl[acl.index('('):].replace(';ID;', ';;') == actual['dacl_sddl']
+            and old['content_digest'] == expected['content_digest'] and old['size'] == expected['size']):
+        old['permission_proof'] = proof
+    return old
 
 
 def _atomic_json(path: Path, value: dict) -> None:
@@ -681,6 +741,7 @@ def _apply_at(root: Path, request: dict, relative: Path, operation_id: str, step
         raise HelperError('WORKSPACE_NOOP_UNSUPPORTED')
     if backup.exists() or backup.is_symlink():
         raise HelperError('WORKSPACE_ISOLATION_UNSAFE')
+    exclusive_publish = False
     if content is not None:
         fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
         with os.fdopen(fd, 'wb') as out:
@@ -690,9 +751,12 @@ def _apply_at(root: Path, request: dict, relative: Path, operation_id: str, step
         if os.name == 'nt':
             from agentguard.recovery.workspace_permissions import (
                 PermissionProof,
-                current_user_permission_backend,
+                WindowsPermissionBackend,
             )
-            current_user_permission_backend().apply(staged, PermissionProof.from_dict(desired['permission_proof']))
+            permissions = PermissionProof.from_dict(desired['permission_proof'])
+            exclusive_publish = WindowsPermissionBackend().stage(staged, permissions)
+            if expected and not permissions.matches(PermissionProof.from_dict(expected['permission_proof'])):
+                exclusive_publish = True
         else:
             mode = int(desired['permission_proof']['values']['mode'], 8)
             os.chmod(staged, mode)
@@ -703,6 +767,11 @@ def _apply_at(root: Path, request: dict, relative: Path, operation_id: str, step
                           'expected': _entry_state(expected), 'target': _entry_state(desired),
                           'expected_digest': expected['content_digest'] if expected else None,
                           'target_digest': desired['content_digest'] if desired else None}
+    if os.name == 'nt' and expected is not None:
+        existing = target.lstat()
+        record['displaced_id'] = [existing.st_dev, existing.st_ino]
+        if not existing.st_ino or not _matches(_live(target), expected):
+            raise HelperError('WORKSPACE_EXPECTED_MISMATCH')
     _atomic_json(intent, record)
     if expected is None:
         os.link(staged, target, follow_symlinks=False)
@@ -713,6 +782,14 @@ def _apply_at(root: Path, request: dict, relative: Path, operation_id: str, step
                 os.rename(target, backup)
         else:
             os.rename(target, backup)
+    elif os.name == 'nt' and exclusive_publish:
+        # ReplaceFileW can recompute ACLs against the private staging parent.
+        # Both Windows renames refuse to overwrite an existing destination.
+        # Use the durable two-step publication protocol for this case.
+        os.rename(target, backup)
+        record['phase'] = 'PUBLISHING'
+        _atomic_json(intent, record)
+        os.rename(staged, target)
     elif os.name == 'nt':
         kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         if not kernel.ReplaceFileW(str(target), str(staged), str(backup), 0, None, None):
@@ -738,7 +815,7 @@ def _apply_at(root: Path, request: dict, relative: Path, operation_id: str, step
                 staged.unlink()
     _sync_dir(target.parent)
     _sync_dir(isolated)
-    actual_before = _live_entry(backup, relative.as_posix()) if expected is not None else None
+    actual_before = _displaced(backup, relative.as_posix(), record) if expected is not None else None
     after = _live_entry(target, relative.as_posix())
     verified = _matches(actual_before, expected) and _matches(after, desired)
     receipt = {'state': 'VERIFIED' if verified else 'CONFLICT', 'operation_id': operation_id, 'step_id': step_id,
@@ -809,6 +886,11 @@ def _reconcile_target(root: Path, request: dict, operation_id: str, step_id: str
         # The source was moved but the replacement was never published. An
         # exclusive link restores exactly that captured object, or leaves an
         # independently created target untouched.
+        # Do not publish a changed backup after a crash. A DACL that was
+        # converted to explicit entries in isolation isn't valid on the live path.
+        saved = _displaced(old, relative.as_posix(), record)
+        if not _matches(saved, expected_state) or not _matches(_live(old), expected_state):
+            raise HelperError('WORKSPACE_TARGET_CHANGED')
         if record.get('phase') != 'ROLLBACK_LINKED':
             record['phase'] = 'ROLLBACK_LINKED'
             _atomic_json(intent, record)
@@ -820,11 +902,13 @@ def _reconcile_target(root: Path, request: dict, operation_id: str, step_id: str
             _sync_dir(target.parent)
         return _reconcile(root, request)
     if record.get('phase') == 'ROLLBACK_LINKED' and not old.exists() and staged.exists():
-        return {'state': 'NOT_APPLIED', 'operation_id': operation_id, 'step_id': step_id,
+        after = _live_entry(target, relative.as_posix())
+        return {'state': 'NOT_APPLIED' if _matches(after, expected_state) else 'NEEDS_ATTENTION',
+                'operation_id': operation_id, 'step_id': step_id,
                 'relative_path': relative.as_posix(), 'actual_before': None,
-                'after': _live_entry(target, relative.as_posix())}
+                'after': after}
     retained = old if old.exists() else staged if staged.exists() and _matches(_live(staged), expected_state) else None
-    actual_before = _live_entry(retained, relative.as_posix()) if retained else None
+    actual_before = _displaced(retained, relative.as_posix(), record) if retained else None
     after = _live_entry(target, relative.as_posix())
     if receipt_path.exists():
         if _is_reparse(receipt_path.lstat()):

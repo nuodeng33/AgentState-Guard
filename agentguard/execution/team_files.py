@@ -299,7 +299,7 @@ class _Snapshots:
             or not self.service.protection
         ):
             raise WorkError("TEAM_FILES_UNAVAILABLE")
-        data = self.service.protection._read_blob(sha)
+        data = self.service.protection._read_blob(sha, relative_path=entry["relative_path"])
         if data is None or hashlib.sha256(data).hexdigest() != sha:
             raise WorkError("TEAM_FILES_UNAVAILABLE")
         return data

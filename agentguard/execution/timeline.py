@@ -310,11 +310,13 @@ def _public_events(conn, run, base, receipts, transfers_only):
     """Coalesce streamed text by native item within one run. Never echo user answers."""
     sid, rid = run["session_id"], run["id"]
     messages, phases, questions, responses = {}, {}, {}, {}
+    guidance, confirmations = {}, {}
     rows = conn.execute(
         """SELECT seq,type,observed_at,payload_json,payload_digest,action_ref,response_to
              FROM work_run_events WHERE run_id=? AND type IN (
                  'INPUT','DISPATCH_INTENT','DISPATCH_ACCEPTED','QUESTION','APPROVAL',
                  'RESPONSE_INTENT','RESPONSE_DISPATCH_INTENT','RESPONSE_SENT','STATUS','TEXT',
+                 'STEER_INTENT','STEER_ACCEPTED','STEER_REJECTED','STEER_UNCERTAIN',
                  'RUN_FAILED','RUN_UNCERTAIN','RUN_CANCELLED','RUN_COMPLETED','RECONCILIATION')
               AND (?=0 OR type IN ('INPUT','DISPATCH_INTENT','DISPATCH_ACCEPTED'))
              ORDER BY seq""",
@@ -324,6 +326,18 @@ def _public_events(conn, run, base, receipts, transfers_only):
         if hashlib.sha256(raw.encode("utf-8")).hexdigest() != sha:
             raise WorkError("TIMELINE_RECORD_INVALID")
         receipts[kind] = seq, at
+        if kind.startswith("STEER_"):
+            payload = json.loads(raw)
+            request = payload.get("request_id")
+            if kind == "STEER_INTENT":
+                guidance[seq] = (request, at, payload.get("input", ""))
+            elif reply_to and request:
+                confirmations[reply_to, request] = (
+                    seq,
+                    kind.removeprefix("STEER_"),
+                    payload.get("reason_code"),
+                )
+            continue
         if kind not in {
             "TEXT",
             "STATUS",
@@ -375,6 +389,24 @@ def _public_events(conn, run, base, receipts, transfers_only):
             questions[ref] = (kind, seq, at, text)
         else:
             responses[payload.get("action_ref")] = (kind, seq, at, reply_to)
+    for seq, (request, at, body) in guidance.items():
+        ack, state, reason = confirmations.get(
+            (seq, request),
+            (None, "SENDING" if run["state"] == "RUNNING" else "UNCERTAIN", None),
+        )
+        yield _row(
+            base,
+            f"guidance/{rid}/{seq}",
+            at,
+            "GUIDANCE",
+            state,
+            None,
+            sid,
+            body,
+            origin=_link(run, seq),
+            destination=_link(run, ack) if ack else None,
+            reason=reason,
+        )
     for key, (seq, at, body) in messages.items():
         phase = phases.get(key)
         progress = phase in ("commentary", "partial_answer")

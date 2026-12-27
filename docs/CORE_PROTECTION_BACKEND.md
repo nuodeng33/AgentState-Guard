@@ -1,5 +1,33 @@
 # Core Directory Protection Backend
 
+## Run-scoped rollback (2026-12-27)
+
+The run view and directory history use one preview and operation service. Core
+resolves the Work, session, run and physical scope together. It compares the
+run's saved baseline and end version even if additional captures occurred in
+between. A manual handoff from an older build that omitted its scope ID must
+also match its recorded handoff event. Observed changes remain unattributed.
+An expired, missing or summary-only history cannot supply a rollback target.
+
+The default `undo_run_content` mode preserves the current permissions of edited
+files and excludes permission-only changes. `undo_run` includes captured
+permissions. Both modes can remove a selected addition or recreate a selected
+deletion. Preview compares the live selection to the end version and execution
+rechecks the preview. Follow-up writes or a conflicting run block recovery.
+An undo requires a new preview of a successful operation.
+
+On Windows a private staging directory can cause inherited ACLs to be
+recomputed. The helper checks the staged copy before publication and checks
+the destination again afterward. If exclusive publication is needed it records
+the intent and publication phase on disk, using two non-overwriting moves.
+Only the displaced backup with the recorded file identity may match a conversion
+of inherited entries to identical explicit entries. Live files still require
+their full permission proof. Ambiguous interruptions retain evidence for review.
+
+The credential filter also applies when reading saved content. This change
+does not erase historical bytes from existing stores. A file rollback provides
+no reversal of installed programs, service calls or system-wide configuration.
+
 ## Authority and persisted objects
 
 Migration 15 extends the existing StateDB, Evidence Ledger and BlobStore. Migration 16 adds stored version/batch summaries, logical metadata accounting and a persisted collection interval; it backfills existing protection history without changing version manifests, digests or availability. These migrations preserve Work, Agent links, checkpoints and existing evidence. A protection scope binds a source, physical directory identity, canonical path and connection epoch. Agent process identity, provider-store session identity, user Work links and file attribution remain distinct. Agent restart never inherits a process identity; missing session cwd stays unknown. Directory capture continues without an Agent.

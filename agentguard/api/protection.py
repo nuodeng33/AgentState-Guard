@@ -34,11 +34,14 @@ class ConfigureRequest(StrictRequest):
 
 class PreviewRequest(StrictRequest):
     scope_id: str = Field(min_length=1, max_length=128)
-    mode: Literal["undo_batch", "restore_version", "undo_operation"]
+    mode: Literal["undo_batch", "restore_version", "undo_operation", "undo_run", "undo_run_content"]
     file_ids: list[str] = Field(min_length=1, max_length=1000)
     version_id: str | None = Field(default=None, max_length=128)
     batch_id: str | None = Field(default=None, max_length=128)
     operation_id: str | None = Field(default=None, max_length=128)
+    work_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    run_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ApplyRequest(StrictRequest):
@@ -139,8 +142,23 @@ def protection_router(runtime):
         snapshots = getattr(runtime, "snapshots", None) or SnapshotStore(runtime.state_dir / "snapshots")
         return invoke("import_checkpoint", scope_id, checkpoint_id, snapshots)
 
+    @router.get("/works/{work_id}/runs/{run_id}/file-changes")
+    def run_changes(work_id: UUID, run_id: UUID, session_id: UUID,
+                    scope_id: str = Query(min_length=1, max_length=128)):
+        result = invoke("run_changes", scope_id, str(work_id), str(session_id), str(run_id))
+        if isinstance(result, dict):
+            return JSONResponse(result,headers={"Cache-Control":"no-store"})
+        return result
+
     @router.post("/recovery/previews")
     def preview(body: PreviewRequest):
+        target = (body.work_id, body.session_id, body.run_id)
+        if body.mode in ("undo_run", "undo_run_content"):
+            if not all(target) or any(x is not None for x in (body.version_id, body.batch_id, body.operation_id)):
+                return JSONResponse({"status":"UNCHANGED","reason_code":"PROTECTION_SELECTION_INVALID"}, status_code=422)
+            return invoke("preview",body.scope_id,body.mode,body.file_ids,run_target=target)
+        if any(target):
+            return JSONResponse({"status":"UNCHANGED","reason_code":"PROTECTION_SELECTION_INVALID"}, status_code=422)
         return invoke("preview", body.scope_id, body.mode, body.file_ids,
             version_id=body.version_id, batch_id=body.batch_id, operation_id=body.operation_id)
 

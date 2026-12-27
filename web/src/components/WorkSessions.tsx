@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiActionError, ApiRequestError, SessionUnavailableError, type ApiClient } from '../api/client';
 import {
-  canDispatch, dispatchEndpoint, executionBase, normalizeRun, normalizeSession, readProtectionVersions, readRunEvents, runIsActive,
+  canDispatch, dispatchEndpoint, executionBase, normalizeRun, normalizeSession, readRunEvents, runIsActive,
   type ChangeReference, type ExecutionPage, type ExecutionRun, type ProtectionScope,
   type RunEvent, type WorkSession,
 } from '../api/execution';
@@ -25,6 +25,8 @@ import WorkRunRecovery from './WorkRunRecovery';
 import AgentDesktopSetup from './AgentDesktopSetup';
 import AgentDesktopView from './AgentDesktopView';
 import RunJournal from './RunJournal';
+import { readRunFiles, type RunFileTarget, type RunFiles } from '../api/recovery';
+import WorkRunSteer, { type SteerDraft } from './WorkRunSteer';
 import { appendRunEvent, historyLimit, publicText, readRunWindow, runSummary, type RunHistory } from './runJournalRows';
 import CodexThreadActions from './CodexThreadActions';
 import { desktopAccess, desktopFailure, desktopIssue, desktopLabel, type AgentDesktop } from '../api/agentDesktop';
@@ -36,8 +38,9 @@ export type WorkSessionMemory = {
   contexts: Map<string, RunContextChoice[]>;
   requirements: Map<string, number>;
   pendingInstructions: PendingInstructionMemory;
+  steering: Map<string,SteerDraft>;
 };
-export const createWorkSessionMemory = (): WorkSessionMemory => ({ drafts: new Map(), commands: new Map(), contexts: new Map(), requirements: new Map(), pendingInstructions: new Map() });
+export const createWorkSessionMemory = (): WorkSessionMemory => ({ drafts: new Map(), commands: new Map(), contexts: new Map(), requirements: new Map(), pendingInstructions: new Map(), steering:new Map() });
 
 export type SessionSetup = { taskId?: string; applicationId?: string; scopeId?: string; storeId?: string; forTeam?: boolean };
 
@@ -47,6 +50,7 @@ type Props = {
   onClose: () => void; onRevision: (revision: number) => void;
   onOpenRequirement: (version: number) => void;
   onDelivery?: (output: WorkRunOutput) => void;
+  onRecoverFiles?: (target:RunFileTarget) => void;
   target?: ExecutionTarget | null;
   team?: WorkTeam | null;
   onObserved?: (agentId?:string)=>void;
@@ -78,7 +82,7 @@ function questionsFor(payload: Record<string, unknown>): Question[] {
 }
 
 export default function WorkSessions({ client, workId, revision, requirementVersion, tasks, visible = true,
-  memory, onClose, onRevision, onOpenRequirement, onDelivery, target, setup, team, onObserved, artifacts = [], protectionCommand, onProtectionCommandChange }: Props) {
+  memory, onClose, onRevision, onOpenRequirement, onDelivery, onRecoverFiles, target, setup, team, onObserved, artifacts = [], protectionCommand, onProtectionCommandChange }: Props) {
   const { locale } = useI18n(); const zh = locale === 'zh-CN';
   const label = (en: string, cn: string) => zh ? cn : en;
   const [items, setItems] = useState<WorkSession[]>([]);
@@ -89,6 +93,16 @@ export default function WorkSessions({ client, workId, revision, requirementVers
   const [runId, setRunId] = useState<string | null>(null);
   const [journalTarget,setJournalTarget]=useState<ExecutionTarget|null>(null);
   const [run, setRun] = useState<ExecutionRun | null>(null);
+  const [fileFacts,setFileFacts]=useState<RunFiles|null>(null);
+  const detailRefresh=useRef<(()=>Promise<void>)|null>(null);
+  const outcome=run?.file_result;
+  const runFiles:RunFileTarget|null = session && run && run.id===runId && session.id===selected &&
+    run.session_id===session.id && run.history_status!=='SUMMARY_ONLY' &&
+    outcome?.status==='AVAILABLE' && outcome.scope_id===session.scope_id &&
+    outcome.baseline_id && outcome.version_id && !runIsActive(run.status) ? {
+      work_id:workId,session_id:session.id,run_id:run.id,scope_id:outcome.scope_id,
+      baseline_id:outcome.baseline_id,version_id:outcome.version_id
+    } : null;
   const [history, setHistory] = useState<RunHistory>({ after: 0, events: [], omitted: 0 });
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false); const busyRef = useRef(false);
@@ -288,24 +302,44 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     const current:RunHistory=histories.current.get(cacheKey) ?? { after: 0, events: [], omitted: 0 };
     histories.current.set(cacheKey, current); setHistory({ ...current }); setRun(null); setDiff(null); diffSequence.current++;
     let stalled = false, failures = 0, detailInFlight = false, detailQueued = false;
+    const timedOut = (err: unknown) => err instanceof ApiRequestError && err.status===null && err.reasonCode==='API_REQUEST_TIMEOUT';
+    const readError = (err: unknown) => timedOut(err)
+      ? label('Loading execution details timed out. Reload the sessions to try again.', '读取执行详情超时，请点击右上角刷新会话。')
+      : safeError(err);
+    const readDetail = async () => {
+      const read = () => client.get<unknown>(`${executionBase(workId)}/runs/${encodeURIComponent(runId)}`);
+      try { return await read(); }
+      catch (err) {
+        const { signal } = controller;
+        if (!timedOut(err) || signal.aborted || !live.current) throw err;
+        // One delayed read of the same run, including after a live receipt.
+        await new Promise<void>(resolve => {
+          const retry = setTimeout(done, 600);
+          function done() { clearTimeout(retry); signal.removeEventListener('abort', done); resolve(); }
+          signal.addEventListener('abort', done);
+        });
+        if (signal.aborted || !live.current) throw err;
+        return read();
+      }
+    };
     const refreshDetail = async () => {
       if (detailInFlight) { detailQueued = true; return; }
       detailInFlight = true;
       try {
         do {
           detailQueued = false;
-          const detail = normalizeRun(await client.get<unknown>(`${executionBase(workId)}/runs/${encodeURIComponent(runId)}`));
+          const detail = normalizeRun(await readDetail());
           if (controller.signal.aborted || !live.current) return;
           if (detail.id !== runId || detail.session_id !== selected) throw new ApiRequestError('Invalid execution record');
           setRun(detail); setRuns(old => old.map(item => item.id === detail.id ? detail : item));
         } while (detailQueued && !controller.signal.aborted);
       } catch (err) {
-        if (!controller.signal.aborted && live.current) setError(safeError(err));
+        if (!controller.signal.aborted && live.current) setError(readError(err));
       } finally { detailInFlight = false; }
     };
     const monitor = async () => {
       try {
-        const detail = normalizeRun(await client.get<unknown>(`${executionBase(workId)}/runs/${encodeURIComponent(runId)}`));
+        const detail = normalizeRun(await readDetail());
         if (controller.signal.aborted || !live.current) return;
         if (detail.id !== runId || detail.session_id !== selected) throw new ApiRequestError('Invalid execution record');
         setRun(detail); setRuns(old => old.map(item => item.id === detail.id ? detail : item));
@@ -324,7 +358,8 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           if (controller.signal.aborted || !live.current || event.seq<=current.after)return;
           appendRunEvent(current,event);
           setHistory({...current,events:[...current.events]});
-          if (['APPROVAL','QUESTION','FILE_CHANGE','RESPONSE_SENT','PROVIDER_RESULT',
+          if (['APPROVAL','QUESTION','FILE_CHANGE','RESPONSE_SENT','PROVIDER_RESULT','DISPATCH_ACCEPTED',
+              'STEER_ACCEPTED','STEER_REJECTED','STEER_UNCERTAIN',
               'RUN_COMPLETED','RUN_FAILED','RUN_CANCELLED','RUN_UNCERTAIN'].includes(event.kind) ||
              event.kind==='STATUS' && !['plan.updated','message.phase'].includes(String(event.payload.kind)))
             void refreshDetail();
@@ -348,16 +383,17 @@ export default function WorkSessions({ client, workId, revision, requirementVers
       } catch (err) {
         if (controller.signal.aborted || !live.current) return;
         stalled = true; setStreamState('DISCONNECTED');
-        if (err instanceof SessionUnavailableError || err instanceof ApiRequestError &&
-          (err.status !== null && err.status < 500 || err.status === null && err.message !== 'API unreachable')) setError(safeError(err));
+        if (timedOut(err) || err instanceof SessionUnavailableError || err instanceof ApiRequestError &&
+          (err.status !== null && err.status < 500 || err.status === null && err.message !== 'API unreachable')) setError(readError(err));
         else { failures++; timer = setTimeout(() => void monitor(), Math.min(30000, 2000 * 2 ** Math.min(failures, 4))); }
       }
     };
+    detailRefresh.current=refreshDetail;
     void monitor();
-    return () => { controller.abort(); if (timer) clearTimeout(timer); };
+    return () => { detailRefresh.current=null; controller.abort(); if (timer) clearTimeout(timer); };
   }, [client, workId, selected, runId, session?.id, session?.capabilities.stream, visible, refresh]);
   useEffect(() => {
-    changesSequence.current++; setObservedChanges([]); setChangesBusy(false); setChangesError(''); setChangesLoaded(false);
+    changesSequence.current++; setObservedChanges([]); setChangesBusy(false); setChangesError(''); setChangesLoaded(false);setFileFacts(null);
   }, [runId, run?.file_result?.baseline_id, run?.file_result?.version_id]);
 
   const application = applications.find(item => item.id === creation.application_id);
@@ -512,24 +548,15 @@ export default function WorkSessions({ client, workId, revision, requirementVers
     });
   }
   async function loadObservedChanges() {
-    const file = run?.file_result;
-    if (!file || file.status !== 'AVAILABLE' || !file.scope_id || !file.baseline_id || !file.version_id || changesBusy) return;
+    if (!runFiles || changesBusy) return;
     const seq = ++changesSequence.current;
     setChangesBusy(true); setChangesError('');
     try {
-      const found = await readProtectionVersions(client, file.scope_id, [file.baseline_id, file.version_id]);
+      const facts=await readRunFiles(client,runFiles);
       if (!live.current || seq !== changesSequence.current) return;
-      const before = found.get(file.baseline_id), after = found.get(file.version_id);
-      if (!before || !after || before.details_included === false || after.details_included === false ||
-        !Array.isArray(before.files) || !Array.isArray(after.files)) throw new ApiRequestError('File history unavailable', null, 'PROTECTION_CONTENT_UNAVAILABLE');
-      const old = new Map(before.files.map(entry => [entry.file_id, entry]));
-      const next = new Map(after.files.map(entry => [entry.file_id, entry]));
-      const references = [...new Set([...old.keys(), ...next.keys()])].filter(id => {
-        const a = old.get(id), b = next.get(id);
-        return !a || !b || a.content_digest !== b.content_digest || a.category !== b.category;
-      }).map(id => ({ scope_id: file.scope_id, file_id: id, before_id: file.baseline_id, after_id: file.version_id,
-        path: (next.get(id) || old.get(id))?.relative_path,
-        content_available: [old.get(id), next.get(id)].every(entry => !entry || entry.category === 'restorable') }));
+      setFileFacts(facts);
+      const references=facts.files.map(entry=>({scope_id:facts.scope_id,file_id:entry.file_id,before_id:facts.baseline_id,
+        after_id:facts.version_id,path:entry.relative_path,content_available:entry.category==='restorable'}));
       if (live.current && seq === changesSequence.current) { setObservedChanges(references); setChangesLoaded(true); }
     } catch (err) { if (live.current && seq === changesSequence.current) setChangesError(safeError(err)); }
     finally { if (live.current && seq === changesSequence.current) setChangesBusy(false); }
@@ -762,6 +789,23 @@ export default function WorkSessions({ client, workId, revision, requirementVers
             {run.requirement_version>0 && <button type="button" onClick={()=>onOpenRequirement(run.requirement_version)}>
               {label('Requirement','要求')} v{run.requirement_version}</button>}
           </div>
+          <div className="run-protection">
+            <div>
+              <strong>{label('Directory protection','目录保护')}</strong>
+              <span>{session.source_id==='local' ? label('Local','本机') : session.source_id}</span>
+              <span>{run.history_status==='SUMMARY_ONLY' ? label('Only the summary remains','仅保留摘要') :
+                runFiles ? runFiles.baseline_id===runFiles.version_id ?
+                label('No version change','版本无变化') : label('Both versions recorded','已记录前后版本') :
+                runIsActive(run.status) && run.baseline_id ? label('Baseline recorded','已留存执行前版本') :
+                label('Recovery not confirmed','恢复条件未确认')}</span>
+            </div>
+            {session.scope_root && <small>{session.scope_root}</small>}
+            {runFiles && runFiles.baseline_id!==runFiles.version_id && onRecoverFiles &&
+              <button type="button" className="run-recover-files" disabled={busy} onClick={()=>onRecoverFiles(runFiles)}>
+                {label('Review changes and roll back','查看改动与回滚')}</button>}
+          </div>
+          <WorkRunSteer client={client} workId={workId} session={session} run={run} visible={visible}
+            disabled={busy} memory={memory.steering} events={history.events} onChanged={()=>void detailRefresh.current?.()}/>
           {runDesktop && run.id===runId && run.session_id===session.id && session.id===selected &&
             <AgentDesktopView client={client} workId={workId} sessionId={session.id} runId={run.id}
               name={session.nickname || session.provider} suffix={(session.native_session_id || session.id).slice(-8)}
@@ -800,13 +844,15 @@ export default function WorkSessions({ client, workId, revision, requirementVers
           <RunJournal key={workId+':'+run.id} client={client} workId={workId} run={run} history={history}
             target={journalTarget} role={teamStep?.kind || run.teamRole}/>
           <h4>{label('Observed changes','观察到的差异')}</h4>
-          <small>{label('Coverage','覆盖范围')} · {coverage==='PARTIAL' ? label('Partial','部分记录') :
-            coverage==='FULL' ? label('Full','完整记录') : coverage || label('Unknown','未知')}</small>
+          {fileFacts && fileFacts.run_id===run.id ?
+            <small>{label('Captured files','已采集文件')} · {label('Restorable','可恢复')} {fileFacts.coverage.restorable} · {label('Audit only','仅审计')} {fileFacts.coverage.audit_only} · {label('Excluded','已排除')} {fileFacts.coverage.excluded}</small> :
+            <small>{label('Coverage','覆盖范围')} · {coverage==='PARTIAL' ? label('Partial','部分记录') :
+              coverage==='FULL' ? label('Full','完整记录') : coverage || label('Unknown','未知')}</small>}
           {run.file_result && <p>{run.file_result.status==='AVAILABLE' ?
             label('Folder version saved. Attribution unconfirmed.','已保存目录版本，改动归属尚未确认。') :
             label('The folder version could not be confirmed.','尚未确认目录版本。')}
             {run.file_result.reason_code && ' '+(desktopFailure(run.file_result.reason_code,zh) || displayCode(run.file_result.reason_code))}</p>}
-          {run.file_result?.status === 'AVAILABLE' && <button type="button" disabled={changesBusy} onClick={() => void loadObservedChanges()}>{changesBusy ? label('Loading changes', '正在读取差异') : label('View recorded changes', '查看已记录差异')}</button>}
+          {runFiles && <button type="button" disabled={changesBusy} onClick={() => void loadObservedChanges()}>{changesBusy ? label('Loading changes', '正在读取差异') : label('View recorded changes', '查看已记录差异')}</button>}
           {changesError && <p role="alert">{changesError}</p>}
           {!run.change_refs.length && !observedChanges.length && <p>{changesLoaded ? label('No observed content changes', '未观察到内容差异') : label('No change references loaded', '尚未读取差异引用')}</p>}
           {[...run.change_refs, ...observedChanges].map((reference, index) => typeof reference === 'string' ? <code className="work-change-ref" key={reference}>{reference}</code> :

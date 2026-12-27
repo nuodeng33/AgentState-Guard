@@ -61,7 +61,7 @@ association projection reports `activity: UNKNOWN`, independently of process lif
 | Recovery summary and proof | `GET /api/v1/recovery` | `GET /device/v1/recovery` and alias `GET /device/v1/checkpoints` | none | checkpoint count/list/latest; manifest integrity; `scope_kind`, opaque `workspace_id`, four-category coverage counts/reasons/scan status; R1/R2/R3 facts; test/actual restore status; trusted baseline; capabilities; limitations; evidence refs | Existing `SnapshotStore`, `RecoveryCoverageService`, workspace manifest, restore evidence, verified Ledger | `R4_RECOVERY_AVAILABLE`, `R4_STATE_EMPTY`, `EVIDENCE_INSUFFICIENT`; actual restore is `VERIFIED` only after full verified restore evidence | Checkpoint existence or a partially restored restorable set is not full workspace recovery proof |
 | Create checkpoint | `POST /api/v1/recovery/checkpoints` | — | exactly `{}` | `product-recovery-action-1`, checkpoint ID, manifest digest, `scope_kind`, opaque workspace/coverage facts, evidence refs | Existing `RecoveryService` over the active server-owned verified host workspace; product-config fallback is used only when no workspace was observed | `RECOVERY_SNAPSHOT_CREATED` or explicit workspace scope/coverage/permission failure | Desktop only; target, domain, scope, coverage policy, and manifest are server-owned |
 | Test restore | `POST /api/v1/recovery/{checkpoint_id}/test` | — | exactly `{}` | canonical recovery action fields, `scope_kind`, opaque workspace ID, and verified target count | Existing `RecoveryService.test_restore` plus isolated materialization and hash/current-user permission verification | `TEST_RESTORE_VERIFIED` or explicit failure | Non-mutating verification of the checkpoint's restorable set; Desktop only |
-| Restore | `POST /api/v1/recovery/{checkpoint_id}/restore` | — | exactly `{ "confirm": true }` | canonical action fields plus `post_restore_status`, `quarantined_targets`, `residue_targets`, and evidence refs | Existing `RecoveryService.restore`, manifest validation, `HostWorkspaceRecoveryAdapter`, ASG-owned quarantine, current-user permission proof, Ledger | Full proof: `WORKSPACE_RESTORED_AND_VERIFIED` + `POST_RESTORE_VERIFIED`; degraded result: `RESTORABLE_SET_RESTORED` + `POST_CHECKPOINT_RESIDUE_PRESENT` or `POST_RESTORE_VERIFICATION_DEGRADED`; confirmation/scope/permission failures remain explicit | Explicit confirmation; server-owned scope only; post-checkpoint restorable files are quarantined, never hard-deleted; `audit_only`, `excluded`, and `unreachable` targets are untouched |
+| Legacy direct restore | `POST /api/v1/recovery/{checkpoint_id}/restore` | — | exactly `{ "confirm": true }` | HTTP 409 with `PREVIEW_REQUIRED` | No live write | Use Work → File recovery or the run file history to preview selected files. Submit the returned preview ID and digest only after confirmation. |
 | AI provider settings/test | existing `POST /api/ai/models` and `POST /api/ai/test` | — | existing provider configuration DTOs | sanitized model/test results | Existing `OpenAICompatibleProvider` in process memory | existing provider reason/error contract | Never persist or echo the API key |
 | Analyze current environment | `POST /api/ai/analyze` | — | exactly `{}` | `product-ai-advisory-1`: severity, summary, uncertainties, checks, evidence refs, provider/model/time | Core-built runtime, agents, supervision, changes, and recovery context; provider is advisory only | `AI_ADVISORY_AVAILABLE`, `AI_PROVIDER_UNAVAILABLE`, `AI_ANALYZE_REQUEST_INVALID` | Caller cannot inject facts or authority |
 | AI advisory | Result of Core analyze | `GET /device/v1/ai/advisory` | none | latest sanitized advisory or explicit unavailable DTO | Latest in-process Core advisory | `AVAILABLE` / `UNAVAILABLE`; `AI_ADVISORY_AVAILABLE`, `AI_ADVISORY_NOT_RUN` | No secret/provider configuration on Android |
@@ -110,6 +110,25 @@ Field mapping from `POST /api/v1/device-link/pairings`:
   overlay. The production manifest config is cleartext-disabled and the
   production transport itself is HTTPS-only.
 
+## Work execution and recovery additions (2026-12-27)
+
+All routes in this section use the authenticated local Core. Execution, recovery,
+and layout changes have independent receipts. No device relay or new background
+service is involved.
+
+| Action | Route | Binding and result |
+| --- | --- | --- |
+| Review communication | `GET /api/v1/works/{work_id}/timeline` | Member filter, transfer filter and bounded pagination. Public updates and guidance link to exact run event numbers. |
+| Guide a turn | `POST /api/v1/works/{work_id}/sessions/{session_id}/runs/{run_id}/steer` | Send `request_id`, `expected_revision` of the run and `input`. Only an eligible, acknowledged Codex turn may receive it. A receipt identifies the exact request, session and run. |
+| Review files | `GET /api/v1/works/{work_id}/runs/{run_id}/file-changes?session_id=…&scope_id=…` | Read-only comparison of the two versions pinned by the run. Missing, expired or mismatched records cannot select a substitute. |
+| Prepare a rollback | `POST /api/v1/recovery/previews` | Supply `work_id`, `session_id`, `run_id`, `scope_id`, `file_ids` and mode `undo_run_content` or `undo_run`. Version IDs are resolved by Core. Only edited files retain current permissions in content mode. A deleted file is recreated with its captured permissions. |
+| Confirm a preview | `POST /api/v1/recovery/operations` | Supply `preview_id`, `digest` and `request_id` after user review. Check the operation state for completion. A successful operation may be reversed through a fresh `undo_operation` preview. |
+
+Steering can return `ACCEPTED`, `REJECTED` or `UNCERTAIN`. The latter prevents
+another send on that run. Reconcile with the matching request ID and the
+original run's events. A timeout does not authorize a new request or a different
+turn. User text in these events is visible in the local work history.
+
 ## Host-native workspace protection contract
 
 This section describes legacy checkpoint provenance and coverage. For continuous
@@ -120,8 +139,8 @@ may be imported into a registered scope and restored through a selected-file
 preview. Scope registration is independent of Agent lifetime and supports many
 directories per Work and many Works per directory. Detailed contents and paths
 are available only through the authenticated loopback protection API; they are
-not added to Device Link or AI context. Frontend wiring for these new routes is a
-separate deliverable.
+not added to Device Link or AI context by opening a recovery view. The workbench
+provides both directory history and run-scoped file previews.
 
 - A verified native Agent process and its exact working directory may establish
   one active server-owned workspace scope. The real root remains local Core

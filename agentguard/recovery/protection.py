@@ -20,13 +20,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from agentguard.core.sanitizer import contains_sensitive_data
 from agentguard.evidence.ledger import EvidenceLedger, verify_ledger
 from agentguard.evidence.models import EventFamily, EventType, EvidenceEvent
 from agentguard.storage.blob import BlobStore
 from agentguard.storage.db import StateDB
 
 from . import protection_history as history
+from .protection_helper import sensitive_file, sensitive_path
 from .scope_concurrency import active_run_conflict
 
 
@@ -301,7 +301,7 @@ class ProtectionService:
                 data = base64.b64decode(entry.get("content_b64", ""), validate=True)
                 if len(data) > 4 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != entry.get("content_digest"):
                     raise ProtectionError("PROTECTION_CONTENT_INVALID")
-                if contains_sensitive_data(data.decode("utf-8", errors="ignore")):
+                if sensitive_file(entry["relative_path"], data):
                     entry.update(category="audit_only", reason_code="WORKSPACE_SENSITIVE_CONTENT_AUDIT_ONLY", permission_proof=None)
                     entry.pop("content_b64", None)
             relative = entry["relative_path"]
@@ -317,11 +317,18 @@ class ProtectionService:
     def _clean(manifest):
         return {key: {k: v for k, v in entry.items() if k != "content_b64"} for key, entry in manifest.items()}
 
-    def _read_blob(self, sha):
+    def _read_blob(self, sha, *, relative_path=None):
+        # Historical manifests keep their original digest and classification.
+        # Enforce today's disclosure policy again before returning retained bytes.
+        if sensitive_path(relative_path):
+            raise ProtectionError("PROTECTION_FILE_NOT_RESTORABLE")
         try:
-            return self.blobs.get(sha)
+            data = self.blobs.get(sha)
         except (ValueError, RuntimeError) as exc:
             raise ProtectionError("PROTECTION_CONTENT_CORRUPT") from exc
+        if data is not None and sensitive_file(relative_path, data):
+            raise ProtectionError("PROTECTION_FILE_NOT_RESTORABLE")
+        return data
 
     def _save_manifest(self, conn, scope_id, version_id, manifest, *, owner_kind="version", owner_id=None):
         clean = self._clean(manifest)
@@ -348,7 +355,7 @@ class ProtectionService:
                                       else "PROTECTION_CONTENT_INVALID")
             if len(data) > 4 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != sha:
                 raise ProtectionError("PROTECTION_CONTENT_INVALID")
-            if contains_sensitive_data(data.decode("utf-8", errors="ignore")):
+            if sensitive_file(entry.get("relative_path"), data):
                 raise ProtectionError("PROTECTION_SENSITIVE_CONTENT_NOT_STORED")
             if new_reference:
                 if value is not None:
@@ -551,7 +558,7 @@ class ProtectionService:
         if entry["category"] != "restorable":
             raise ProtectionError("PROTECTION_FILE_NOT_RESTORABLE")
         value = dict(entry)
-        data = self._read_blob(value["content_digest"])
+        data = self._read_blob(value["content_digest"], relative_path=value["relative_path"])
         if data is None:
             raise ProtectionError("PROTECTION_CONTENT_UNAVAILABLE")
         value["content_b64"] = base64.b64encode(data).decode()
@@ -637,7 +644,11 @@ class ProtectionService:
                 file_id = "file-" + digest([scope_id, entry["relative_path"]])[:32]
                 copied = {**entry, "file_id": file_id}
                 if entry["category"] == "restorable":
-                    copied["content_b64"] = base64.b64encode(artifact["blobs"][entry["content_digest"]]).decode()
+                    data = artifact["blobs"][entry["content_digest"]]
+                    if sensitive_file(entry["relative_path"], data):
+                        copied.update(category="audit_only", reason_code="WORKSPACE_SENSITIVE_AUDIT_ONLY", permission_proof=None)
+                    else:
+                        copied["content_b64"] = base64.b64encode(data).decode()
                 manifest[file_id] = copied
             version_id = identifier("version")
             metadata_reserve = len(encoded(self._clean(manifest)).encode()) + 8192 + 512 * len(manifest)
@@ -656,17 +667,33 @@ class ProtectionService:
     def file_history(self, scope_id, file_id, limit=50, offset=0):
         return history.file_history(self, scope_id, file_id, limit, offset)
 
-    def preview(self, scope_id, mode, file_ids, *, version_id=None, batch_id=None, operation_id=None):
+    def run_changes(self, scope_id, work_id, session_id, run_id):
+        from .run_changes import load_run_changes
+
+        with self.db.transaction(immediate=False):
+            return load_run_changes(self, scope_id, work_id, session_id, run_id)[0]
+
+    def preview(self, scope_id, mode, file_ids, *, version_id=None, batch_id=None, operation_id=None, run_target=None):
         with self.lock:
             scope = self.scope(scope_id)
             if scope["status"] == "RETIRED":
                 raise ProtectionError("PROTECTION_SCOPE_RETIRED")
-            current, epoch = self._scan(scope)
             if not file_ids or len(file_ids) != len(set(file_ids)) or len(file_ids) > 1000:
                 raise ProtectionError("PROTECTION_SELECTION_INVALID", 422)
             expected_batch = None
             dependency_versions = []
-            if mode == "undo_batch":
+            if mode in ("undo_run", "undo_run_content"):
+                from .run_changes import load_run_changes
+
+                if not run_target or len(run_target) != 3 or not all(run_target) or any((version_id, batch_id, operation_id)):
+                    raise ProtectionError("PROTECTION_SELECTION_INVALID", 422)
+                facts, target, expected_batch = load_run_changes(self, scope_id, *run_target)
+                allowed = {f["file_id"] for f in facts["files"] if f["category"] == "restorable"
+                           and (mode != "undo_run_content" or f["change"] != "PERMISSIONS")}
+                if not set(file_ids) <= allowed:
+                    raise ProtectionError("PROTECTION_SELECTION_INVALID", 422)
+                dependency_versions = [facts["baseline_id"], facts["version_id"]]
+            elif mode == "undo_batch":
                 batch = self._one("SELECT * FROM protection_changes WHERE id=? AND scope_id=?", (batch_id, scope_id))
                 target = self._manifest(batch["before_id"])
                 expected_batch = self._manifest(batch["after_id"])
@@ -696,12 +723,21 @@ class ProtectionService:
                     raise ProtectionError("PROTECTION_SELECTION_INVALID")
             else:
                 raise ProtectionError("PROTECTION_MODE_INVALID", 422)
+            current, epoch = self._scan(scope)
             selection, conflicts, retained_targets = [], [], {}
             for file_id in file_ids:
                 before, after = current.get(file_id), target.get(file_id)
+                if mode in ("undo_run", "undo_run_content") and not same_entry(before, expected_batch.get(file_id)):
+                    conflicts.append(file_id)
+                    continue
+                if mode == "undo_run_content" and before and after:
+                    # Keep the verified current rights, including inherited Windows
+                    # rules. Both proofs are bound into the immutable preview digest.
+                    after = {**after, "permission_proof": before["permission_proof"]}
                 if before is None and after is None:
                     raise ProtectionError("PROTECTION_FILE_NOT_FOUND", 404)
-                if any(entry is not None and entry["category"] != "restorable" for entry in (before, after)):
+                if any(entry is not None and (entry["category"] != "restorable" or sensitive_path(entry["relative_path"]))
+                       for entry in (before, after)):
                     raise ProtectionError("PROTECTION_FILE_NOT_RESTORABLE")
                 if expected_batch is not None and not same_entry(before, expected_batch.get(file_id)):
                     conflicts.append(file_id)
@@ -1095,15 +1131,19 @@ class ProtectionService:
     def work_changes(self, work_id, limit=50):
         links = self.links(work_id)["items"]
         scopes = sorted({link["object_id"] for link in links if link["kind"] == "scope"})
-        explicit = {}
+        batch_links = {}
         for link in links:
             if link["kind"] == "batch":
-                explicit.setdefault(link["object_id"], []).append(link["task_id"])
+                batch_links.setdefault(link["object_id"], []).append(link)
         items = []
         for scope_id in scopes:
             for batch in self.changes(scope_id, limit)["items"]:
-                tasks = [value for value in explicit.get(batch["id"], []) if value]
-                items.append({**batch, "association": "USER_LINKED" if batch["id"] in explicit else "DIRECTORY_OBSERVATION",
+                associated = batch_links.get(batch["id"], [])
+                tasks = [link["task_id"] for link in associated if link["task_id"]]
+                bases = {link["basis"] for link in associated}
+                association = ("USER_LINKED" if "USER_LINKED" in bases else "OBSERVED_DURING_MANAGED_RUN"
+                               if "OBSERVED_DURING_MANAGED_RUN" in bases else "DIRECTORY_OBSERVATION")
+                items.append({**batch, "association": association,
                     "task_ids": tasks, "task_id": tasks[0] if len(tasks) == 1 else None})
         return {"items": sorted(items, key=lambda b: b["created_at"], reverse=True)[:limit], "scope_ids": scopes}
 
@@ -1125,7 +1165,9 @@ class ProtectionService:
                         raise ProtectionError("PROTECTION_SESSION_NOT_CURRENT")
                 if kind == "batch" and not conn.execute("SELECT 1 FROM protection_work_links WHERE work_id=? AND kind='scope' AND object_id=?", (work_id, obj["scope_id"])).fetchone():
                     raise ProtectionError("PROTECTION_SCOPE_NOT_LINKED")
-                conn.execute("INSERT OR IGNORE INTO protection_work_links VALUES (?,?,?,?, 'USER_LINKED',?)",
+                conn.execute("""INSERT INTO protection_work_links VALUES (?,?,?,?, 'USER_LINKED',?)
+                    ON CONFLICT(work_id,kind,object_id,task_id) DO UPDATE SET basis='USER_LINKED',created_at=excluded.created_at
+                    WHERE kind='batch' AND basis='OBSERVED_DURING_MANAGED_RUN'""",
                     (work_id, kind, object_id, task_id or "", now()))
                 conn.execute("UPDATE works SET revision=revision+1,updated_at=? WHERE id=?", (now(), work_id))
                 scope_id = object_id if kind == "scope" else obj.get("scope_id") if kind == "batch" else None

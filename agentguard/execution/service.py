@@ -586,8 +586,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
                         snapshot['team'] = team_input
                     snapshot['stage_plan'] = self.stage_handoff(conn,work_id,*_plan_step,share=not team_input and shared['status'] != 'OFF')
                 if snapshot['authorization'].get('desktop'):
-                    from .desktop_runtime import run_grant
                     from .desktop_policy import preflight
+                    from .desktop_runtime import run_grant
                     grant = run_grant(snapshot)
                     if grant:
                         preflight(self, scope['latest_id'], row['scope_id'], grant)
@@ -715,11 +715,14 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
         row['pending_actions'] = [{'event_seq': r[0], 'type': r[1], 'payload': json.loads(r[2]), 'action_ref': r[3]} for r in pending] if row['state'] in ACTIVE else []
         return row
 
-    @staticmethod
-    def _run_public(row, view):
+    def _run_public(self, row, view):
         row['run_id'] = row['id']
         row['result'] = json.loads(row.pop('result_json'))
         row['file_result'] = json.loads(row.pop('file_result_json'))
+        if row['reason_code'] == 'RUN_HANDOFF_CONFIRMED' and 'scope_id' not in row['file_result']:
+            from agentguard.recovery.run_changes import verified_legacy_handoff
+            if verified_legacy_handoff(self.conn, row['id'], row, row['file_result']):
+                row['file_result']['scope_id'] = row['scope_id']
         snapshot = row.pop('input_json', '{}')
         if view == 'full' and row['history_status'] != 'SUMMARY_ONLY':
             row['input'] = json.loads(snapshot)
@@ -794,7 +797,8 @@ class ExecutionService(PendingInstructionMixin, StagePlanMixin, TeamMixin):
                 UNION SELECT run_id FROM work_stage_completions WHERE run_id IS NOT NULL)''',
             (cutoff,)).fetchall()
         for run_id, in candidates:
-            conn.execute("""DELETE FROM work_run_events WHERE run_id=? AND (type IN ('INPUT','TEXT','TOOL','HISTORY')
+            conn.execute("""DELETE FROM work_run_events WHERE run_id=? AND (type IN ('INPUT','TEXT','TOOL','HISTORY',
+                         'STEER_INTENT','STEER_ACCEPTED','STEER_REJECTED','STEER_UNCERTAIN')
                          OR (type='STATUS' AND json_extract(payload_json,'$.kind') IN ('plan.updated','message.phase')))""", (run_id,))
             conn.execute("UPDATE work_runs SET history_status='SUMMARY_ONLY',input_json='{}',journal_bytes=1024+(SELECT COALESCE(SUM(length(CAST(payload_json AS BLOB))+256),0) FROM work_run_events WHERE run_id=?) WHERE id=?", (run_id, run_id))
             conn.execute("DELETE FROM protection_version_dependencies WHERE owner_kind='run' AND owner_id=?", (run_id,))

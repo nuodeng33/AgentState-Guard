@@ -216,9 +216,11 @@ describe('persistent workbench', () => {
     render(<WorkPage client={client} />); await screen.findByText('Saved content');
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save workspace' }));
-    await screen.findByText('Workspace not saved');
-    fireEvent.click(screen.getByRole('button', { name: 'Save workspace' }));
+    await screen.findByText('Save not confirmed');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
     await screen.findByText(/Another window saved a newer workspace/);
+    expect(screen.queryByRole('button', { name: 'Retry save' })).toBeNull();
+    expect(post.mock.calls[1][1]).toEqual(post.mock.calls[0][1]);
     expect(post.mock.calls[1][1].request_id).toBe(post.mock.calls[0][1].request_id);
     expect((screen.getByRole('button', { name: 'Save workspace' }) as HTMLButtonElement).disabled).toBe(true);
   });
