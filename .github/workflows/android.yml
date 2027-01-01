@@ -77,28 +77,28 @@ jobs:
           python3 scripts/verify_android_signer.py --apksigner "$ANDROID_HOME/build-tools/34.0.0/apksigner" --certificate android/acceptance-signing-certificate.sha256 --apk agentstate-guard-acceptance.apk --report artifacts/android-acceptance-signer.json
           python3 scripts/verify_android_signer.py --apksigner "$ANDROID_HOME/build-tools/34.0.0/apksigner" --certificate android/acceptance-signing-certificate.sha256 --apk agentstate-guard-acceptance-test.apk --report artifacts/android-acceptance-test-signer.json
 
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'push' && success()
         with:
           name: agentstate-guard-debug.apk
           path: agentstate-guard-debug.apk
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'push' && success()
         with:
           name: agentstate-guard-acceptance.apk
           path: agentstate-guard-acceptance.apk
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'push' && success()
         with:
           name: agentstate-guard-acceptance-test.apk
           path: agentstate-guard-acceptance-test.apk
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: android-signer-evidence
@@ -106,7 +106,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Preserve actual Android unit results
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: android-unit-test-results

@@ -17,7 +17,7 @@ jobs:
         with: { python-version: "${{ matrix.python }}" }
       - run: pip install -e ".[dev]"
       - run: python -m pytest tests/ -v --tb=short --junitxml=artifacts/core-tests-${{ matrix.python }}.xml
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: core-tests-${{ matrix.python }}
@@ -56,7 +56,7 @@ jobs:
         env:
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/asg-playwright/node_modules/playwright
         run: python scripts/verify_local_workflow.py --temp-root "$RUNNER_TEMP"
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: local-workflow-evidence
@@ -90,7 +90,7 @@ jobs:
           "PLAYWRIGHT_MODULE=$playwrightModule" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Strict pending instruction browser and restart acceptance
         run: python scripts/verify_pending_instruction.py --report-dir artifacts/pending-instruction-browser
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: pending-instruction-windows-evidence
@@ -118,7 +118,7 @@ jobs:
           test "$actual" = "$GITHUB_SHA"
           "$RUNNER_TEMP/agentguard-wheel/bin/pip" check
           "$RUNNER_TEMP/agentguard-wheel/bin/agentguard" --help
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882  # v4.4.3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with: { name: wheel, path: dist/*.whl }
 
   # The protected branch requires this exact check name. A skipped dependency must also block it.
