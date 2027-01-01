@@ -149,7 +149,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Download sidecar
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: agentguard-sidecar-exe
           path: .
@@ -266,13 +266,13 @@ jobs:
         with: { toolchain: stable }
 
       - name: Download frontend
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: desktop-web-build
           path: agentguard/web_static/
 
       - name: Download sidecar
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: agentguard-sidecar-exe
           path: desktop/src-tauri/bin/
@@ -343,7 +343,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Download Tauri build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: desktop-tauri-build
           path: ${{ runner.temp }}\tauri-build
@@ -431,7 +431,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Download Tauri build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: desktop-tauri-build
           path: ${{ runner.temp }}\tauri-build
